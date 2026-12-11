@@ -1,10 +1,13 @@
 """Build the Spike addon from the user's own disc.
 
-usage: python -m builder.build <disc> <out_dir> [--studiomdl PATH] [--dev] [--tex-style vanilla|smooth]
+usage: python -m builder.build <disc> <out_dir> [--studiomdl PATH] [--dev] [--tex-style vanilla|smooth] [--no-levels]
+       [--gmod DIR]
 Writes <out_dir>/spikegmod/ = addon/spikegmod/ + compiled models + materials. Exit 0 and a last line 'Done: <path>';
 a wrong disc or a failed compile prints the message and exits 2.
 Without --studiomdl the studiomdl.exe of the Garry's Mod install is run (player path).
 --dev adds the DEV test bridge (devtools/testbridge, see docs/TESTBRIDGE.md). Never for builds that are shared.
+Levels (default on, --no-levels off): maps/ae_*.bsp + their models, built with the map tools of Garry's Mod (--gmod, else
+found via Steam; run read only); without the tools the maps are skipped with a warning (the dev level notes (private; players: README.md "Levels") "Build step").
 --tex-style: 'vanilla' (default, PS1 point sampling, no mips) or 'smooth' (mipmapped, not vanilla); docs/TEXTURES.md.
 """
 import argparse, os, shutil, struct, subprocess, sys, tempfile
@@ -12,6 +15,7 @@ import numpy as np
 from builder.disc import WrongDisc, open_disc, check_disc
 from builder.compile import compile_qc, CompileError
 from builder.copy_studiomdl import find_gmod, gmod_studiomdl
+from builder.levels import export as levels_export
 from builder import apeexport, catchfx, music, dispenser, gadgetmodels, gadgets, hudtex, monkeyattack, pickups, radar, shadowtex, soundexport, uisounds, vtf
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,14 +33,15 @@ def read_tga(path):
 
 EYE_MATERIALS = {apeexport.eye_material(w) for w in apeexport.EYES}   # face plates whose texture frame the proxy picks
 
-def convert_materials(src_dir, mat_out, tex_style='vanilla'):
+def convert_materials(src_dir, mat_out, tex_style='vanilla', vmt_dir='models/spikegmod'):
+    """TGAs in src_dir -> VTF + VMT in mat_out; vmt_dir = the material folder the VMTs name (levels: 'ae/<map>')."""
     os.makedirs(mat_out, exist_ok=True)
     for fn in sorted(os.listdir(src_dir)):
         if not fn.lower().endswith('.tga'): continue
         name = fn[:-4]; rgba = read_tga(os.path.join(src_dir, fn))
         vtf.write_vtf(os.path.join(mat_out, name + '.vtf'), rgba, tex_style)
         vmt = os.path.join(mat_out, name + '.vmt')
-        vtf.write_vmt(vmt, 'models/spikegmod/' + name, bool((rgba[..., 3] == 0).any()))
+        vtf.write_vmt(vmt, vmt_dir + '/' + name, bool((rgba[..., 3] == 0).any()))
         extra = []
         if name in gadgets.GLOW_MATERIALS or name in gadgetmodels.GLOW_MATERIALS: extra.append('"$selfillum" "1"')
         if name.endswith(gadgetmodels.ADDITIVE_SUFFIX): extra += ['"$additive" "1"', '"$nocull" "1"']   # PSX semi-trans B+F; nocull GUESS
@@ -138,15 +143,34 @@ def export_ui_sounds(disc_path, out_dir, on=True):
         uisounds.remove(out_dir, log=lambda t: print(t, flush=True))
         return None
 
-def build(disc_path, out_dir, studiomdl=None, dev=False, tex_style='vanilla', ui_sounds=True):
+def export_maps(disc_path, base, studiomdl, gmod, tex_style='vanilla', on=True, names=None):
+    """[helper/levels] The Ape Escape level maps (builder/levels/export.py, the dev level notes (private; players: README.md "Levels") "Build step"): maps/ae_*.bsp,
+    models/ae, materials/ae and lua/spikegmod/levels/data in the addon. Optional: missing map tools or a failing
+    level only skip maps. gmod: the Garry's Mod folder whose bin/ map tools are run (read only)."""
+    data = os.path.join(base, *levels_export.DATA_DIR.split('/'))
+    if os.path.isdir(data): shutil.rmtree(data)   # generated per build; never a copy from the source tree
+    if not on:
+        print('levels: skipped (maps off)', flush=True); return []
+    try:
+        built = levels_export.export_levels(disc_path, base, studiomdl, gmod, names=names or levels_export.NAMES,
+                                            tex_style=tex_style,
+                                            warn=lambda t: print('levels: ' + t, flush=True))
+    except Exception as e:
+        print('levels: maps skipped (%s: %s)' % (type(e).__name__, e), flush=True); return []
+    print('levels: %d map(s) built%s' % (len(built), ': ' + ', '.join(built) if built else ''), flush=True)
+    return built
+
+def build(disc_path, out_dir, studiomdl=None, dev=False, tex_style='vanilla', ui_sounds=True, levels=True, gmod=None):
     music.need_soundfile()   # user rule: no soundfile -> stop with a clear message (never a WAV fallback)
     if studiomdl is not None and not os.path.isfile(studiomdl):
         raise CompileError('studiomdl not found: %s' % studiomdl)
     with open_disc(disc_path) as disc: check_disc(disc)
     if studiomdl is None:
-        gmod = find_gmod()
+        gmod = gmod or find_gmod()
         if not gmod: raise CompileError("Garry's Mod was not found; pass --studiomdl")
         studiomdl = gmod_studiomdl(gmod)
+    elif levels and gmod is None:
+        gmod = find_gmod()   # read-only lookup: the map tools (vbsp / vvis / vrad) of the player's install
     base = os.path.join(out_dir, 'spikegmod')
     if os.path.isdir(base): shutil.rmtree(base)
     shutil.copytree(ADDON, base)
@@ -186,6 +210,9 @@ def build(disc_path, out_dir, studiomdl=None, dev=False, tex_style='vanilla', ui
         except Exception as e: print('capture effect textures could not be decoded (%s: %s)' % (type(e).__name__, e), flush=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    # [helper/levels] after the models; Time Station (WIP_NAMES) only in --dev builds until it is finished
+    export_maps(disc_path, base, studiomdl, gmod, tex_style, levels,
+                levels_export.NAMES + (levels_export.WIP_NAMES if dev else ()))
     try:                                      # [helper/victory] the stage-clear jingle (XA, fast; not the music step)
         with open_disc(disc_path) as disc: music.export_jingles(disc, base, warn=lambda t: print('jingles: ' + t, flush=True))
     except Exception as e: print('the stage-clear jingle could not be decoded (%s: %s)' % (type(e).__name__, e), flush=True)
@@ -201,8 +228,11 @@ def main(argv=None):
                     help="also build spikegmod_uisounds: Ape Escape's menu sounds over Garry's Mod's own UI sounds, "
                          'everywhere while it is installed (default)')
     ap.add_argument('--no-ui-sounds', dest='ui_sounds', action='store_false', help='do not build it (removes an old one)')
+    ap.add_argument('--no-levels', dest='levels', action='store_false', default=True,
+                    help='do not build the Ape Escape level map (ae_fossil_field; --dev also ae_time_station)')
+    ap.add_argument('--gmod', help="Garry's Mod folder whose map tools build the levels (default: found via Steam)")
     a = ap.parse_args(argv)
-    try: base = build(a.disc, a.out_dir, a.studiomdl, a.dev, a.tex_style, a.ui_sounds)
+    try: base = build(a.disc, a.out_dir, a.studiomdl, a.dev, a.tex_style, a.ui_sounds, a.levels, a.gmod)
     except WrongDisc as e: print(e.message); return 2
     except CompileError as e: print('Model compile failed:\n' + e.log_tail); return 2
     except music.MissingDependency as e: print(e.message); return 2

@@ -170,3 +170,10 @@ return SpikeGmod.ShadowRecordResult()     -- frames, churn, flag changes, values
 ```
 `spike_shadow_debug 1` records continuously (last 1200 frames) and prints every flag change to the console.
 Test plan step `shadowflicker`.
+
+## Ape Escape level maps (levels Task 7, 2026-12-11)
+`spike_level_shadow` (server, archived, default 1): on `ae_*` maps the vanilla blob is drawn even with
+`spike_vanilla_shadow 0`. MEASURED in game on ae_fossil_field: the level is all static props and Source projects no
+dynamic (RTT) shadow onto static props (none with the props' disableshadows 0 either), so GMod's own shadow and the
+shadow copies (shadow_proxy) showed nothing. 0 = follow `spike_vanilla_shadow`. Tests: tests/lua/test_shadow.lua
+`glue_level_maps_use_the_blob_by_default`.

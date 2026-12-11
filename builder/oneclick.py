@@ -2,10 +2,11 @@
 
 No arguments: a small window (pick the disc, pick the output folder, optionally copy into Garry's Mod).
 With arguments (CLI):  SpikeGmodBuilder.exe <disc .bin/.cue> [--out DIR] [--install] [--gmod DIR] [--studiomdl PATH]
-                       [--tex-style S]
+                       [--tex-style S] [--no-levels] [--no-ui-sounds]
   --gmod       the Garry's Mod folder, when the Steam library scan does not find it.
   --install    also copy the finished addon into <Garry's Mod>/garrysmod/addons/spikegmod (giving it IS the OK).
   --studiomdl  use this studiomdl.exe instead of the one in the Garry's Mod install (developers / testing).
+  --no-levels  do not build the Ape Escape level maps (default: built with Garry's Mod's own vbsp / vvis / vrad).
 Exit codes: 0 done, 2 a plain problem (disc, Garry's Mod, compile), 1 an unexpected error.
 
 What it does: reads the disc image (read only), runs studiomdl from the player's own Garry's Mod install with a
@@ -19,6 +20,7 @@ from builder.compile import CompileError
 from builder.copy_studiomdl import find_gmod, gmod_studiomdl
 from builder.disc import WrongDisc, open_disc, check_disc
 from builder import uisounds, vtf
+from builder.levels import mapcompile
 
 APP = "Spike for Garry's Mod - builder"
 ADDON_NAME = 'spikegmod'
@@ -171,13 +173,20 @@ def uninstall_ui_sounds(gmod, log=print):
         return True
     return False
 
-def plan(disc, out, studiomdl, gmod, install, ui_sounds=True):
+# [helper/levels] the Ape Escape level maps (builder/levels/export.py, the dev level notes (private; players: README.md "Levels") "Build step")
+LEVELS_CHECKBOX = ("Build the Ape Escape level Fossil Field as a map (ae_fossil_field; uses Garry's Mod's own "
+                   "map tools, adds a minute or two)")
+
+def plan(disc, out, studiomdl, gmod, install, ui_sounds=True, levels=True):
     """What the build reads and writes, said up front."""
     L = ['Reads (read only): %s' % os.path.abspath(disc),
          'Model compiler: %s' % studiomdl,
-         "  run with a temporary game folder under %s; nothing is written into Garry's Mod by it" % tempfile.gettempdir(),
-         'Temporary files: %s\\spikegmod_build_* (deleted at the end)' % tempfile.gettempdir(),
-         'Writes: %s' % os.path.join(os.path.abspath(out), ADDON_NAME)]
+         "  run with a temporary game folder under %s; nothing is written into Garry's Mod by it" % tempfile.gettempdir()]
+    tools = mapcompile.find_map_tools(gmod) if levels and gmod else None   # only looks
+    if tools: L.append('Level map tools: %s (vbsp, vvis, vrad), run the same way' % tools['bin'])
+    elif levels: L.append("Level maps: Garry's Mod's map tools (vbsp, vvis, vrad) were not found, so the maps will be skipped")
+    L += ['Temporary files: %s\\spikegmod_build_*, spikegmod_levels_* (deleted at the end)' % tempfile.gettempdir(),
+          'Writes: %s' % os.path.join(os.path.abspath(out), ADDON_NAME)]
     if ui_sounds: L.append('Writes: %s (menu sounds)' % os.path.join(os.path.abspath(out), UI_NAME))
     if install and gmod:
         L.append('Then, if you say yes, copies it to: %s' % addon_target(gmod))
@@ -186,7 +195,7 @@ def plan(disc, out, studiomdl, gmod, install, ui_sounds=True):
     return L
 
 def run(disc, out, studiomdl=None, install=False, tex_style='vanilla', log=print, confirm=None, gmod=None,
-        ui_sounds=True):
+        ui_sounds=True, levels=True):
     """The whole job. install: copy into Garry's Mod after a successful build if confirm(target) returns True
     (confirm None = already confirmed, as with --install). Returns the built addon folder. Raises BuildError."""
     check_disc_file(disc)
@@ -195,10 +204,11 @@ def run(disc, out, studiomdl=None, install=False, tex_style='vanilla', log=print
     studiomdl, gmod = find_studiomdl(studiomdl, gmod)
     if install and not gmod: raise BuildError("Garry's Mod was not found, so the addon cannot be copied into it.")
     out = os.path.normpath(os.path.abspath(out)); check_out(out, gmod)
-    for line in plan(disc, out, studiomdl, gmod, install, ui_sounds): log(line)
+    for line in plan(disc, out, studiomdl, gmod, install, ui_sounds, levels): log(line)
     os.makedirs(out, exist_ok=True)
     try:
-        base = B.build(disc, out, studiomdl, dev=False, tex_style=tex_style, ui_sounds=ui_sounds)   # dev never on here
+        base = B.build(disc, out, studiomdl, dev=False, tex_style=tex_style, ui_sounds=ui_sounds,   # dev never on here
+                       levels=levels, gmod=gmod)
     except WrongDisc as e:
         raise BuildError(e.message)
     except CompileError as e:
@@ -247,6 +257,8 @@ def parse(argv):
                          'sounds everywhere (default)')
     ap.add_argument('--no-ui-sounds', dest='ui_sounds', action='store_false',
                     help='leave them out; with --install an installed copy is removed')
+    ap.add_argument('--no-levels', dest='levels', action='store_false', default=True,
+                    help='do not build the Ape Escape level map (ae_fossil_field)')
     return ap.parse_args(argv)
 
 def cli(argv):
@@ -255,7 +267,7 @@ def cli(argv):
     a = parse(argv)
     try:
         base = run(a.disc, a.out or default_out(), a.studiomdl, a.install, a.tex_style, gmod=gmod_folder(a.gmod),
-                   ui_sounds=a.ui_sounds)
+                   ui_sounds=a.ui_sounds, levels=a.levels)
     except BuildError as e:
         print('Problem: ' + e.message); return 2
     except Exception:
@@ -282,6 +294,7 @@ def gui():
     disc_v, out_v = tk.StringVar(), tk.StringVar(value=default_out())
     inst_v = tk.BooleanVar(value=False)
     ui_v = tk.BooleanVar(value=True)   # [helper/uisounds]
+    lv_v = tk.BooleanVar(value=True)   # [helper/levels] build the level maps, default on
     frm = tk.Frame(root, padx=10, pady=10); frm.pack(fill='both', expand=True)
     tk.Label(frm, text='Builds the Spike addon from YOUR OWN US Ape Escape disc image (SCUS-94423). '
                        'No game files come with this program.', wraplength=600, justify='left').grid(row=0, column=0, columnspan=3, sticky='w')
@@ -313,12 +326,14 @@ def gui():
     cb.grid(row=5, column=0, columnspan=3, sticky='w', pady=(6, 0))
     tk.Checkbutton(frm, text=UI_CHECKBOX, variable=ui_v, wraplength=600, justify='left').grid(
         row=6, column=0, columnspan=3, sticky='w')   # [helper/uisounds]
-    btns = tk.Frame(frm); btns.grid(row=7, column=0, columnspan=3, sticky='w', pady=6)
+    tk.Checkbutton(frm, text=LEVELS_CHECKBOX, variable=lv_v, wraplength=600, justify='left').grid(
+        row=7, column=0, columnspan=3, sticky='w')   # [helper/levels]
+    btns = tk.Frame(frm); btns.grid(row=8, column=0, columnspan=3, sticky='w', pady=6)
     build_b = tk.Button(btns, text='Build', width=12); build_b.pack(side='left')
     open_b = tk.Button(btns, text='Open output folder', state='disabled'); open_b.pack(side='left', padx=6)
-    status = tk.Label(frm, text='Ready.', anchor='w'); status.grid(row=8, column=0, columnspan=3, sticky='we')
-    logw = scrolledtext.ScrolledText(frm, height=16, state='disabled'); logw.grid(row=9, column=0, columnspan=3, sticky='nsew')
-    frm.columnconfigure(1, weight=1); frm.rowconfigure(9, weight=1)
+    status = tk.Label(frm, text='Ready.', anchor='w'); status.grid(row=9, column=0, columnspan=3, sticky='we')
+    logw = scrolledtext.ScrolledText(frm, height=16, state='disabled'); logw.grid(row=10, column=0, columnspan=3, sticky='nsew')
+    frm.columnconfigure(1, weight=1); frm.rowconfigure(10, weight=1)
     result = {}
 
     def add_log(s):
@@ -328,13 +343,13 @@ def gui():
         ev = threading.Event(); ans = {}
         q.put(('ask', (target, ev, ans))); ev.wait(); return ans.get('yes', False)
 
-    def worker(disc, out, inst, gdir, ui):
+    def worker(disc, out, inst, gdir, ui, lv):
         import contextlib
         w = _QueueWriter(q)
         with contextlib.redirect_stdout(w):
             try:
                 base = run(disc, out, None, inst, 'vanilla', log=print, confirm=ask_install, gmod=gmod_folder(gdir),
-                           ui_sounds=ui)
+                           ui_sounds=ui, levels=lv)
                 q.put(('done', base))
             except BuildError as e:
                 q.put(('fail', e.message))
@@ -370,7 +385,7 @@ def gui():
         logw.configure(state='normal'); logw.delete('1.0', 'end'); logw.configure(state='disabled')
         status.configure(text='Building... (about a minute)')
         threading.Thread(target=worker, args=(disc_v.get().strip(), out_v.get().strip(), inst_v.get(),
-                                                   gmod_v.get().strip(), ui_v.get()), daemon=True).start()
+                                                   gmod_v.get().strip(), ui_v.get(), lv_v.get()), daemon=True).start()
 
     build_b.configure(command=start)
     open_b.configure(command=lambda: os.startfile(result['base']) if result.get('base') else None)

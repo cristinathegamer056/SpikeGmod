@@ -60,7 +60,7 @@ V.__mul = function(a, b) if type(a) == "number" then a, b = b, a end return vec(
 
 local G = {"SpikeGmod", "CLIENT", "SERVER", "hook", "CreateConVar", "GetConVar", "IsValid", "Vector", "bit", "util",
            "player", "ents", "LocalPlayer", "render", "Material", "file", "MASK_WATER", "MASK_PLAYERSOLID",
-           "CurTime", "FCVAR_ARCHIVE", "FCVAR_REPLICATED", "FCVAR_NOTIFY", "BLEND_ONE", "BLENDFUNC_REVERSE_SUBTRACT", "color_white"}
+           "CurTime", "FCVAR_ARCHIVE", "FCVAR_REPLICATED", "FCVAR_NOTIFY", "BLEND_ONE", "BLENDFUNC_REVERSE_SUBTRACT", "color_white", "game"}
 
 local function ent(t)
   t.shadowCalls = {}
@@ -96,7 +96,8 @@ local function withStubs(world, fn)
     IsValid = function(e) return e ~= nil end
     hook = {Add = function(n, id, f) hooks[n] = f end}
     CreateConVar = function() end
-    GetConVar = function() return world.cv end
+    GetConVar = function(n) return (world.cvs and world.cvs[n]) or world.cv end
+    game = world.map and {GetMap = function() return world.map end} or nil
     file = {Exists = function() return world.tex ~= false end}
     Material = function() return {IsError = function() return false end} end
     render = {SetMaterial = function() end,
@@ -192,6 +193,27 @@ function T.glue_proxy_turns_gmod_shadow_off_and_keeps_it_off()
   end)
   EF_NOSHADOW = savedEF
   if not ok then error(err, 0) end
+end
+
+function T.glue_level_maps_use_the_blob_by_default()
+  -- levels Task 7: on an ae_* map the blob is drawn although spike_vanilla_shadow is 0 (Source puts no RTT shadow on
+  -- the level's static props); spike_level_shadow 0 gives the choice back; other maps keep spike_vanilla_shadow.
+  local off, on = {GetBool = function() return false end}, {GetBool = function() return true end}
+  -- ae_other: a third-party ae_* map is not ours (shadow.lua LEVEL_MAPS): no forced blob, old pre-translucent pass
+  for _, c in ipairs({{"ae_fossil_field", on, 1}, {"ae_fossil_field", off, 0}, {"gm_flatgrass", on, 0},
+                      {"ae_time_station", on, 1}, {"ae_other", on, 0}}) do
+    local spike = ent({player = true, spike = true, pos = vec(0, 0, 0)})
+    local world = {groundZ = 0, players = {spike}, classes = {}, map = c[1],
+                   cvs = {spike_vanilla_shadow = off, spike_level_shadow = c[2]}}
+    withStubs(world, function(M, hooks, quads)
+      hooks.PreDrawTranslucentRenderables(false, false)
+      local ae = c[1] == "ae_fossil_field" or c[1] == "ae_time_station"
+      eq(#quads, ae and 0 or c[3], c[1] .. " pre-translucent pass")
+      hooks.PostDrawTranslucentRenderables(false, false)
+      -- levels Task 9: ae_* maps draw the blob after the translucent props (the Time Station's mirror floor)
+      eq(#quads, c[3], c[1] .. " level cvar " .. tostring(c[2] == on))
+    end)
+  end
 end
 
 return T

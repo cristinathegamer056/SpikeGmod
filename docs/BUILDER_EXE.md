@@ -50,6 +50,12 @@ existing exe. First build: Python 3.15.2, PyInstaller 6.22.3, numpy 2.5.5, 26.1 
    and the yes, copies it to `garrysmod\addons\spikegmod_uisounds`. Unticked (with the copy box and the yes): an
    installed `spikegmod_uisounds` of ours is removed; a foreign folder of that name is left alone. Without the copy
    box Garry's Mod is not touched at all.
+7. [helper/levels] The box "Build the Ape Escape levels as maps ..." (default on; CLI `--no-levels`) builds
+   `maps\ae_fossil_field.bsp` (Time Station: `--dev` builds only, user 2026-12-11) into `<out>\spikegmod` with the install's own
+   `bin\vbsp.exe` / `vvis.exe` / `vrad.exe`, run read only with `-game <%TEMP%\spikegmod_levels_*\...>`
+   (builder/levels/export.py; for players: README.md "Levels"). Missing tools: the maps are skipped with a warning and the
+   rest is built. No hidden import is needed: `builder.build` imports `builder.levels.export` at the top. UNTESTED in
+   the frozen exe (not rebuilt for Task 6): the map tools' console windows may flash while they run.
 
 `--dev` is not an option: the CLI refuses it with a plain message, `build()` is always called with `dev=False`,
 `devtools/` is not in the bundle, and neither is the `builder.devbridge` module (imported by `build()` only when

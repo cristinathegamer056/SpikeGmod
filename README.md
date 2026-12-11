@@ -87,9 +87,11 @@ from **your own** Ape Escape disc image. Nothing in this repository or its relea
    copied). Otherwise copy the `spikegmod` folder into `GarrysMod\garrysmod\addons\` yourself.
 7. **"Also install the Ape Escape menu sounds"** (ticked by default) also builds `spikegmod_uisounds` and, with the
    box above, copies it to `garrysmod\addons\spikegmod_uisounds`. Untick it to leave Garry's Mod's own menu sounds.
-8. Press **Build**. It takes about 10-15 minutes, most of it rendering the music. Then start (or restart) Garry's
+8. **"Build the Ape Escape level Fossil Field as a map"** (ticked by default) also builds the `ae_fossil_field` map
+   (see "Levels" below) with Garry's Mod's own map tools. Untick it to leave it out.
+9. Press **Build**. It takes about 10-15 minutes, most of it rendering the music. Then start (or restart) Garry's
    Mod. The finished addon is about 120 MB larger than the models alone because of the music.
-9. In game: pick the "Spike (Ape Escape)" player model, take the gadgets from the weapons tab, spawn Pipo Monkeys from
+10. In game: pick the "Spike (Ape Escape)" player model, take the gadgets from the weapons tab, spawn Pipo Monkeys from
    the NPC tab.
 
 What the builder touches: it only **reads** your disc image. It runs Garry's Mod's studiomdl with a temporary folder in
@@ -99,7 +101,7 @@ finished `spikegmod` folder to your output folder, and copies it to `garrysmod\a
 
 Command line (same exe):
 
-    SpikeGmodBuilder.exe "<path to>\Ape Escape (USA).bin" --out "<output folder>" [--install] [--gmod "<GarrysMod folder>"] [--no-ui-sounds]
+    SpikeGmodBuilder.exe "<path to>\Ape Escape (USA).bin" --out "<output folder>" [--install] [--gmod "<GarrysMod folder>"] [--no-ui-sounds] [--no-levels]
 
 Exit code 0 = done, 2 = a problem it explains. It is a window program: in `cmd` use `start /wait SpikeGmodBuilder.exe ...`.
 
@@ -116,7 +118,7 @@ docs/ui_sounds.md.
 ### Build from source instead (Python)
 Python 3 (tested with 3.15) with numpy and soundfile (`pip install numpy soundfile`), from the repository folder:
 
-    python -m builder.build "<path to>\Ape Escape (USA).bin" out_folder
+    python -m builder.build "<path to>\Ape Escape (USA).bin" out_folder [--no-levels] [--gmod "<GarrysMod folder>"]
 
 studiomdl is taken from your Garry's Mod install (or pass `--studiomdl path\to\studiomdl.exe`). To make the exe
 yourself see `docs/BUILDER_EXE.md`.
@@ -227,6 +229,33 @@ Admin-only test tools (admins / the listen-server host): `spike_scenario flee|re
 switches for the shadow; leave them at their defaults. Other commands: `spike_music_list` (track ids),
 `spike_cam_recenter` / `spike_cam_look` and `+spike_cam_left/right/up/down` (bindable), `mh_team 1|2|0`,
 `mh_start`, `mh_abort`, `mh_navgen`, `sr_start`, `sr_abort`, `sr_navgen` (start / end / navmesh: host).
+
+## Levels (Ape Escape maps)
+The builder can turn a level of the game into a Garry's Mod map, made on your PC from your disc like everything else:
+
+| Map | What |
+|---|---|
+| `ae_fossil_field` | Fossil Field, the first level (the turning rings and the scrolling flames and smoke included) |
+
+More levels (the Time Station hub is next) will come in later versions.
+
+- **How to play:** start Garry's Mod, New Game, and pick `ae_fossil_field` from the map list
+  (type `ae_` in its search box), or type `map ae_fossil_field` in the console. They are in the `maps` folder of the
+  built addon (`spikegmod\maps`), so they are there as soon as the addon is.
+- **Every player builds the maps from their own disc**, the host included: a map is never sent to other players. To
+  join someone on an `ae_` map you need your own build with the same map. Build with the same version of the builder
+  as the host: the same disc and builder give the same map file.
+- **Hosts: keep map downloads off for these maps.** Set `sv_allowdownload 0` and do not put `ae_` maps (or anything
+  from the build) on a FastDL server (`sv_downloadurl`) or the Workshop. The addon itself never offers them for
+  download.
+- **"maps skipped: Garry's Mod's map tools ... were not found"** in the build log: the builder uses Garry's Mod's own
+  `vbsp.exe`, `vvis.exe` and `vrad.exe` (in `GarrysMod\bin`, installed with the game). Everything else was built. In
+  Steam, right-click Garry's Mod > Properties > Installed Files > Verify integrity of game files, then build again.
+  If the builder did not find Garry's Mod at all, fill in the Garry's Mod folder box (or `--gmod`). A line
+  `map <name> skipped (...)` means that level failed and everything else was still built: please report it with the
+  log.
+- Building the maps adds a minute or two and about 55 MB to the addon (measured 2026-12-11, both maps). Untick the box (`--no-levels`) to leave them
+  out; a build without them still has everything else.
 
 ## Multiplayer
 - Tested on listen servers with bots and a second client; dedicated servers are untested. **Every player and the server need their own build** made from their own

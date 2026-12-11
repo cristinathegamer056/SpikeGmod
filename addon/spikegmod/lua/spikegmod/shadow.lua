@@ -8,10 +8,28 @@ local M = {Core = Core}
 
 M.MATERIAL = "spikegmod/shadow/blob"   -- builder/shadowtex.py (from the player's disc)
 M.CVAR = "spike_vanilla_shadow"
+-- Ape Escape level maps (ae_*, the dev level notes (private; players: README.md "Levels")): the level is static props, and Source projects no dynamic (RTT)
+-- shadow onto static props (MEASURED in game 2026-12-11, levels Task 7: no shadow of Spike on Fossil Field, also with
+-- the props' disableshadows 0). There the blob is used unless this is 0. Vanilla Ape Escape draws the blob anyway.
+M.LEVEL_CVAR = "spike_level_shadow"
+-- OUR level maps only (the names builder/levels/export.py NAMES writes; builder/tests/test_levels_build.py keeps the
+-- lists equal): a third-party map that happens to start with ae_ keeps Garry's Mod's normal shadow behaviour.
+M.LEVEL_MAPS = {ae_fossil_field = true, ae_time_station = true}
 
 if CreateConVar then
   CreateConVar(M.CVAR, "0", bit.bor(FCVAR_ARCHIVE, FCVAR_REPLICATED, FCVAR_NOTIFY),
     "Spike / monkey shadow: 1 = Ape Escape's blob shadow, 0 = Garry's Mod's own shadow (default; see spike_shadow_proxy).")
+  CreateConVar(M.LEVEL_CVAR, "1", bit.bor(FCVAR_ARCHIVE, FCVAR_REPLICATED, FCVAR_NOTIFY),
+    "On the Ape Escape level maps (ae_*): 1 = Ape Escape's blob shadow (default: Garry's Mod draws no shadow on these "
+    .. "maps' props), 0 = follow spike_vanilla_shadow.")
+end
+
+local onLevel
+function M.OnLevel()
+  if onLevel == nil then
+    onLevel = game ~= nil and game.GetMap ~= nil and M.LEVEL_MAPS[game.GetMap() or ""] == true
+  end
+  return onLevel
 end
 
 -- On when the ConVar says so AND the texture was built (no texture: GMod's shadow stays).
@@ -20,7 +38,10 @@ function M.On()
   if hasTex == nil then hasTex = file.Exists("materials/" .. M.MATERIAL .. ".vtf", "GAME") end
   if not hasTex then return false end
   local cv = GetConVar and GetConVar(M.CVAR)
-  return cv == nil or cv:GetBool()
+  if cv == nil or cv:GetBool() then return true end
+  if not M.OnLevel() then return false end
+  local lv = GetConVar(M.LEVEL_CVAR)
+  return lv == nil or lv:GetBool()
 end
 
 local function isSpike(ply) return SpikeGmod and SpikeGmod.IsSpike and SpikeGmod.IsSpike(ply) or false end
@@ -118,8 +139,12 @@ function M.Collect()
 end
 
 local mat
-function M.Draw(depth, sky)
+-- post: true when called after the translucent renderables. Ape Escape level maps draw the blob THEN: their
+-- see-through floors (the Time Station's mirror floor) are translucent props drawn over a blob drawn before them
+-- (levels Task 9, MEASURED: no shadow on the screen room floor). Other maps keep the pre-translucent pass.
+function M.Draw(depth, sky, post)
   if depth or sky or not M.On() then return end
+  if (post or false) ~= (M.OnLevel() or false) then return end
   mat = mat or Material(M.MATERIAL)
   if mat:IsError() then return end
   local list = M.Collect()
@@ -137,7 +162,9 @@ if hook and hook.Add then
   hook.Add("Think", "spikegmod_shadow_sync", function() M.Think(CurTime()) end)
   if CLIENT then
     -- after every opaque model (so they hide it where they stand in front), before the translucent ones
-    hook.Add("PreDrawTranslucentRenderables", "spikegmod_shadow", function(depth, sky) M.Draw(depth, sky) end)
+    hook.Add("PreDrawTranslucentRenderables", "spikegmod_shadow", function(depth, sky) M.Draw(depth, sky, false) end)
+    -- ae_* maps: after the translucent ones (see M.Draw)
+    hook.Add("PostDrawTranslucentRenderables", "spikegmod_shadow", function(depth, sky) M.Draw(depth, sky, true) end)
   end
 end
 
