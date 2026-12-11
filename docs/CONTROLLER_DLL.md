@@ -8,7 +8,7 @@ Garry's Mod (`joystick 1`, Steam Input). The module adds:
 
 It is a Garry's Mod *binary module*, a DLL. Garry's Mod loads binary modules only from `garrysmod\lua\bin`, outside
 any addon folder, so it cannot come with the addon or the Workshop and is a separate, optional download:
-`gmcl_spikepad.zip` on the Releases page (https://github.com/cristinathegamer056/SpikeGmod-Release/releases).
+`gmcl_spikepad.zip` on the Releases page (https://github.com/cristinathegamer056/SpikeGmod/releases/latest).
 
 ## Which file
 | Your Garry's Mod branch | File |

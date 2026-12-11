@@ -9,6 +9,13 @@ from **your own** Ape Escape disc image. Nothing in this repository or its relea
 > Fan project, not affiliated with or endorsed by Sony Interactive Entertainment. Ape Escape and its characters
 > belong to Sony Interactive Entertainment. No game files are included.
 
+## Screenshots
+![Monkey Hunt: Spike and Jake chasing a Pipo Monkey](../../releases/download/v1.0.0/1_monkey_hunt.jpg)
+
+| Spike Race | Ground pound with the Monkey Net |
+|---|---|
+| ![Spike Race: Jake and two Spikes racing to a checkpoint](../../releases/download/v1.0.0/2_spike_race.jpg) | ![Ground pound capture with the Monkey Net](../../releases/download/v1.0.0/3_ground_pound.jpg) |
+
 ## What it adds
 - **Spike** as a player model ("Spike (Ape Escape)"), with his walk / jog / run, jump and double jump, crouch and crawl,
   swimming, ledge grab, ground pound, hurt and death animations, his blinking eyes and his voice.
@@ -68,7 +75,7 @@ from **your own** Ape Escape disc image. Nothing in this repository or its relea
 - Windows, 64-bit (tested on Windows 11). Nothing else for the `.exe` (Python is inside it).
 
 ## Install (with the builder .exe)
-1. Download `SpikeGmodBuilder.exe` from this repository's Releases page (https://github.com/cristinathegamer056/SpikeGmod-Release/releases).
+1. Download `SpikeGmodBuilder.exe` from this repository's [Releases page](../../releases/latest).
 2. Run it. The exe is not code-signed, so Windows SmartScreen may say "Windows protected your PC" / unknown
    publisher: choose "More info", then "Run anyway", only if you got it from this repository's Releases page. Some
    antivirus programs also flag unsigned one-file Python programs.
