@@ -1,0 +1,9 @@
+"monkeyhunt"
+{
+	"base"		"sandbox"
+	"title"		"Monkey Hunt (Ape Escape)"
+	"maps"		""
+	"category"	"other"
+	"menusystem"	"1"
+	"workshopid"	""
+}

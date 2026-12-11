@@ -1,0 +1,12 @@
+gmod-module-base (Garry's Mod binary module headers)
+
+Source:  https://github.com/Facepunch/gmod-module-base
+Commit:  e0156e5f96cd0bad8eed738f0d20e2c9a14b2a0d (branch "development", 2023-10-27, "Update from gmod")
+         The default branch "master" (4fdafe7) has a 32-bit-only lua_State layout; "development" adds the Win64
+         layout this module needs (GMod x86-64 branch).
+Files:   include/GarrysMod/Lua/{Interface.h, LuaBase.h, SourceCompat.h, Types.h, UserData.h}, copied unchanged.
+
+License: the upstream repository has no LICENSE file and GitHub reports no license for it (checked 2026-12-09).
+         Facepunch publishes these headers as the public SDK for writing Garry's Mod binary modules. Copyright
+         remains with Facepunch Studios. They are kept here unchanged only so the module builds; if upstream adds
+         a license, copy it next to this file.

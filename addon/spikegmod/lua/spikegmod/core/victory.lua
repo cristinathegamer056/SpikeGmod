@@ -1,0 +1,110 @@
+-- [helper/victory] The stage-clear victory, vanilla (pure Lua: no GMod calls; tests/lua/test_victory.lua).
+-- Static disassembly of research/captures/fossil_field_ram1.bin (SCUS-94423 in RAM), the race overlay (DAT 425) and
+-- the disc. Evidence: docs/victory.md, research/NOTES.md "Stage clear / race win". Tags: EXE / GAME DATA / MEASURED /
+-- GUESS / CHOICE.
+--
+-- What vanilla does when the last monkey of a level is caught (mode 8 ends with 0x80097A60 = caught >= the level goal)
+-- or Spike reaches the race goal box first (race overlay 0x8013D0F4): scene request 0x12 (0x8005D800) ->
+--   tick  0: 0x8009543C -> 0x8004BBF0: camera script 4 "last_monkey_get" (cut + orbit in, 20 ticks), the screen
+--            afterimage (0x800AF130 = 24: the last frame drawn over the new one at 50 %, 24 frames, 0x8004CEB4),
+--            PlaySe 9 + 10 (the warp sounds, 2-D), the level music fades out (0x8008760C: 0x800A2F54(song, 90, 0)).
+--   tick 20: the camera script's command 22 2 (0x8004BA40) -> scene request 0x13 (0x8005D820): game event 9
+--            (0x8007B7EC): SetAnim(72) = the victory pose (75 frames, row 72 -> 72), velocity 0, game mode 9 (no
+--            control); CD-XA clip 0x39 = the stage-clear jingle (/STR/GOV2.STR channel 6, 6.9 s of sound); camera
+--            script 1 "stage_clear" (cut in front of Spike, then a pull back); counter 0x800B37E0 = 80.
+--   tick 23: "stage_clear" command 22 3 (0x8004BA88): effect list 0x119 at Spike (0x800B4D88 = his pos, y - 128 PSX:
+--            gold, blue and pink sparks and puffs) and SetRumble(1, 180, 9).
+--   tick 20 + 83 = 103: request 0x14 (0x80095588 via the 0x800954C4 states 0 -> 2 (80 down) -> 4): game event 11 (the
+--            controls stay locked) and SetAnim(0) idle. The level then ends (another scene; not decoded).
+-- The race uses the same request 0x12 (race overlay -> 0x8005D100(0x12)), so the race win is the same sequence.
+-- Jake (the race rival): no win animation found (his 14 own anims are cutscene acting, docs/jake.md; the race overlay
+-- only sends his object hit bodies of kind 0xE / 0xF, 0x8013D290). Jake players use this pose (Spike's anims play on
+-- Jake's model, same sequence names).
+local F = (SpikeGmod and SpikeGmod.CatchFx) or require("spikegmod/core/catch_fx")
+local M = {}
+
+M.TICK = 1 / 30
+M.ANIM = "victory"           -- GAME DATA anim 72 (builder/apeexport.py NAMES), 1 frame per tick (GUESS: mode 9's rate)
+M.ANIM_FRAMES = 75           -- GAME DATA range 1089..1163 (entry 8 ranges +0x2745C)
+M.ANIM_AT = 20               -- EXE camera script "last_monkey_get" (0x80102998): 18 3 x 6 + 18 2 = 20 ticks, then 22 2
+M.SPARKLE_AT = 23            -- EXE camera script "stage_clear" (0x801028D4): 16 (no wait), 18 3 -90 (3 ticks), then 22 3
+M.IDLE_AT = M.ANIM_AT + 83   -- EXE 0x8009546C / 0x800954C4: state 0 (1 tick), 2 (80 -> -1: 81 ticks), 4 (request 0x14)
+                             -- GUESS +-1: the order of the controller tick and the camera script inside a frame
+M.LENGTH = M.IDLE_AT         -- CHOICE: control comes back at the idle (vanilla never gives it back: the level ends)
+M.BLUR_TICKS = 24            -- EXE 0x8004BC30: 0x800AF130 = 0x18, one frame less per drawn frame
+M.BLUR_ALPHA = 0.5           -- EXE 0x8004CFD4: tpage semi-transparency mode 0 = B / 2 + F / 2
+M.CENTRE_UP = 128            -- EXE 0x80069C54: the effect centre 0x800B4D88 = Spike's pos, y - 0x80 (32 GMod units)
+M.SPARKLE_LIST = 0x119       -- EXE 0x8004BA88: 0x800698B8(0x119, 0x800B4D88)
+M.JINGLE = "sound/spikegmod/victory/stage_clear.ogg"   -- builder/music.py export_jingles (from the player's disc)
+M.JINGLE_SOUND = 6.88        -- MEASURED: sound until 6.88 s of the 7.73 s stream (GOV2 channel 6 decode)
+M.JINGLE_FILE = 7.73         -- GAME DATA: 145 sectors x 2016 samples / 37800 Hz
+M.RUMBLE = "stage_clear"     -- core/rumble.lua: SetRumble(1, 180, 9) at the sparkle (EXE 0x8004BAA0)
+-- Sounds by tick (PlaySe, 2-D; builder/soundexport.py names): the warp's 9 and 10 at once (EXE 0x8004BC38 / 0x8004BC40).
+M.SOUNDS = {[0] = {"spawn_9", "spawn_10"}}
+
+-- Ticks since the victory started (0-based) from the start time t0 and now (seconds), or nil when none.
+function M.tick(t0, now)
+  if not t0 or t0 <= 0 or not now or now < t0 then return nil end
+  return math.floor((now - t0) / M.TICK + 1e-6)
+end
+
+-- What the victory does at tick k: nil = over (or none). Fields:
+--   anim    true while the victory pose plays (ANIM_AT .. IDLE_AT - 1)
+--   locked  true while the controls are held (ANIM_AT .. LENGTH - 1; vanilla event 9 -> mode 9)
+--   blur    0..1 strength of the screen afterimage (24 ticks from 0), nil after
+--   jingle  true on the tick the jingle starts
+function M.at(k)
+  if k == nil or k < 0 or k >= M.LENGTH then return nil end
+  local p = {}
+  p.anim = k >= M.ANIM_AT and k < M.IDLE_AT
+  p.locked = k >= M.ANIM_AT and k < M.LENGTH
+  if k < M.BLUR_TICKS then p.blur = (M.BLUR_TICKS - k) / M.BLUR_TICKS end
+  p.jingle = k == M.ANIM_AT
+  return p
+end
+
+function M.soundsAt(k) return M.SOUNDS[k] end
+
+-- The sparkle effect: a CatchFx state whose timeline adds list 0x119 at SPARKLE_AT (tick 0 = the victory start, so
+-- the effect object and the sequence share one clock). Step with M.step (one call per 30 Hz tick).
+function M.new(seed)
+  local st = F.new(seed)
+  st.ticks = M.SPARKLE_AT + 1
+  st.onTick = function(s, k)
+    if k == M.SPARKLE_AT then F.addList(s, M.SPARKLE_LIST) end
+  end
+  return st
+end
+M.step, M.done, M.blend = F.step, F.done, F.blend
+M.SCALE = F.SCALE
+
+-- Seconds the victory still runs after `now` for a start time t0 (0 when over / none): results screens wait this.
+function M.remaining(t0, now)
+  local k = M.tick(t0, now)
+  if k == nil or k >= M.LENGTH then return 0 end
+  return t0 + M.LENGTH * M.TICK - now
+end
+
+-- The jingle against the player's music (CHOICE: the music player pauses his song for it, then resumes it; vanilla
+-- fades its level music out at tick 0 and never resumes it). js = {till} or nil; returns the new js and an action:
+--   "start"  play the jingle now (pause the music first)
+--   "busy"   one is already playing (several winners at once: one jingle)
+function M.jingleStart(js, now)
+  if js and js.till and now < js.till then return js, "busy" end
+  return {till = now + M.JINGLE_SOUND}, "start"
+end
+-- "resume" once the jingle's sound is over (the player's music goes on), else nil.
+function M.jingleTick(js, now)
+  if js and js.till and now >= js.till then return nil, "resume" end
+  return js, nil
+end
+
+-- "<names> win(s)!" for the players watching (CHOICE: vanilla has no text or sprite; the winner sees none).
+function M.label(names)
+  if type(names) ~= "table" or #names == 0 then return "" end
+  if #names == 1 then return names[1] .. " wins!" end
+  if #names <= 3 then return table.concat(names, ", ", 1, #names - 1) .. " and " .. names[#names] .. " win!" end
+  return string.format("%s, %s and %d more win!", names[1], names[2], #names - 2)
+end
+
+return M

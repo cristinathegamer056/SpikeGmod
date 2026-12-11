@@ -1,0 +1,9 @@
+"spikerace"
+{
+	"base"		"sandbox"
+	"title"		"Spike Race (Ape Escape)"
+	"maps"		""
+	"category"	"other"
+	"menusystem"	"1"
+	"workshopid"	""
+}
