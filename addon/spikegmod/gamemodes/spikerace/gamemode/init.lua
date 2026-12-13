@@ -219,6 +219,14 @@ local function buildCourse(s)
           start_dir = dir}
 end
 
+-- [helper/stadium-map] The map's vanilla race course (levels/hazards data, autorun/spikegmod_levels.lua), or nil.
+function SR.VanillaCourse()
+  local d = SpikeGmod and SpikeGmod.LevelData
+  local c = d and d.course
+  if c and c.start and c.goal then return c end
+  return nil
+end
+
 -- The node nearest to p (navmesh: its area; else none: straight distance is used).
 local function nearNode(p)
   local c = SR.Course_
@@ -300,11 +308,13 @@ local function stepBuild()
   local started, err = R.start(ST, CurTime(), s, list, res.course.gates)
   if not started then tell(err) SR.Course_ = nil SR.Dirty() return end
   local msgs = {}
-  if not res.nav then
+  if res.vanilla then
+    -- the vanilla course: no navmesh / length notes
+  elseif not res.nav then
     msgs[#msgs + 1] = "No navmesh on this map: the course follows traced paths around the spawn points and positions "
       .. "use straight distances. The host can generate a navmesh in the race menu."
   end
-  local short = C.short_message(res.course, s.checkpoints, s.length, res.nav)
+  local short = not res.vanilla and C.short_message(res.course, s.checkpoints, s.length, res.nav)
   if short then msgs[#msgs + 1] = short end
   SR.Notice = table.concat(msgs, " ")
   if SR.Notice ~= "" then tell(SR.Notice) end
@@ -315,14 +325,20 @@ local function stepBuild()
     local ply = p.ply
     if IsValid(ply) then
       if ply:GetObserverMode() ~= OBS_MODE_NONE then ply:UnSpectate() end
-      if not ply:Alive() then ply:Spawn() end
+      local V = SpikeGmod and SpikeGmod.Victory
+      if not ply:Alive() or (V and V.Hidden(ply)) then ply:Spawn() end   -- [helper/victory-warp] a warped-out winner too
       applyLoadout(ply)
       plys[#plys + 1] = ply
     end
   end
   toStartLine(plys)
-  tell(string.format("Race %d: %d checkpoints + finish, %d u, %d speed rings, %s. Get ready!", ST.race,
-    res.course.gates - 1, round1(res.course.length), #res.rings, R.GADGET_NAMES[s.gadgets]))
+  if res.vanilla then
+    tell(string.format("Race %d: the vanilla course, start to the goal, %d dash zones, %s. Get ready!", ST.race,
+      #res.rings, R.GADGET_NAMES[s.gadgets]))
+  else
+    tell(string.format("Race %d: %d checkpoints + finish, %d u, %d speed rings, %s. Get ready!", ST.race,
+      res.course.gates - 1, round1(res.course.length), #res.rings, R.GADGET_NAMES[s.gadgets]))
+  end
   log(string.format("course: %s, %d gates, length %.0f (wanted %d), %d rings", res.nav and "navmesh" or "traces",
     res.course.gates, res.course.length, s.length, #res.rings))
   SR.Dirty()
@@ -346,8 +362,14 @@ function SR.Start(by, grace)
   end
   SR.Notice = ""
   SR.Course_ = nil
-  SR.Building = {settings = s, co = coroutine.create(function() return buildCourse(s) end)}
-  tell("building a random course...")
+  local vc = SR.VanillaCourse()
+  if vc then   -- [helper/stadium-map] the map's vanilla race (Stadium Attack)
+    SR.Building = {settings = s, co = coroutine.create(function() return C.vanilla(vc) end)}
+    tell("the vanilla course of this map...")
+  else
+    SR.Building = {settings = s, co = coroutine.create(function() return buildCourse(s) end)}
+    tell("building a random course...")
+  end
   SR.Dirty()
   stepBuild()   -- a small map is done at once
   return true
@@ -380,7 +402,9 @@ end
 -- Players who are not racers (late joiners) watch until the next race; after a race everyone plays again.
 local function freeAll()
   for _, ply in ipairs(player.GetAll()) do
-    if ply:GetObserverMode() ~= OBS_MODE_NONE then ply:UnSpectate() ply:Spawn() end
+    local V = SpikeGmod and SpikeGmod.Victory
+    if ply:GetObserverMode() ~= OBS_MODE_NONE then ply:UnSpectate() ply:Spawn()
+    elseif V and V.Hidden(ply) then ply:Spawn() end   -- [helper/victory-warp] (an aborted race's winner)
   end
 end
 
@@ -397,7 +421,13 @@ local function checkRacer(ply, now)
   -- gates in order: only the next one counts
   local k = r.cp + 1
   local gate = c.points[k + 1]
-  if gate and C.crossed(a, b, gate, SR.GATE_R, SR.GATE_H) then
+  local passed
+  if c.vanilla then   -- [helper/stadium-map] the vanilla goal box (x / y only)
+    passed = gate ~= nil and C.segment_hits(function(p) return C.in_goal(c.goal, p) end, a, b)
+  else
+    passed = gate ~= nil and C.crossed(a, b, gate, SR.GATE_R, SR.GATE_H)
+  end
+  if passed then
     local ev = R.pass(ST, id, k, now)
     if ev == "finish" then
       tell(string.format("%s finished %s in %s!", ply:Nick(), R.ordinal(r.pos or 1), R.clock(r.fin)))
@@ -419,7 +449,13 @@ local function checkRacer(ply, now)
   -- tested at the body's middle (origin = feet; the ring's centre is RING_UP above the ground)
   local am, bm = {x = a.x, y = a.y, z = a.z + B.BODY_MID}, {x = b.x, y = b.y, z = b.z + B.BODY_MID}
   for i, ring in ipairs(c.rings) do
-    if C.through_ring(am, bm, ring.pos, ring.dir, B.RING_R) and B.hit(st, i, now) then
+    local hit
+    if ring.box then   -- [helper/stadium-map] a vanilla dash zone: its region box, tested at the feet
+      hit = C.segment_hits(function(p) return C.in_box(ring.box, p) end, a, b)
+    else
+      hit = C.through_ring(am, bm, ring.pos, ring.dir, B.RING_R)
+    end
+    if hit and B.hit(st, i, now) then
       B.applyTo(ply, B.dash_yaw(ring.dir, a, ring.pos))
       net.Start("sr_boost") net.WriteUInt(i, 8) net.Send(ply)
     end
@@ -443,6 +479,9 @@ timer.Create("spikerace_tick", 0.1, 0, function()
     SR.Dirty()
   elseif ev == "end" then
     endRace()
+    -- [s10] the warped-out winner stays hidden through the results and comes back at the lobby (freeAll: respawn, the
+    -- spawn warp-in plays). Not here: a one-racer race ends on the finish tick, and a respawn here cut his victory off
+    -- (user, 2026-12-13: "immediately teleported to the beginning")
     SR.Dirty()
   elseif ev == "lobby" then
     SR.Course_ = nil

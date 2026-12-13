@@ -54,8 +54,8 @@ existing exe. First build: Python 3.15.2, PyInstaller 6.22.3, numpy 2.5.5, 26.1 
    `maps\ae_fossil_field.bsp` (Time Station: `--dev` builds only, user 2026-12-11) into `<out>\spikegmod` with the install's own
    `bin\vbsp.exe` / `vvis.exe` / `vrad.exe`, run read only with `-game <%TEMP%\spikegmod_levels_*\...>`
    (builder/levels/export.py; for players: README.md "Levels"). Missing tools: the maps are skipped with a warning and the
-   rest is built. No hidden import is needed: `builder.build` imports `builder.levels.export` at the top. UNTESTED in
-   the frozen exe (not rebuilt for Task 6): the map tools' console windows may flash while they run.
+   rest is built. No hidden import is needed: `builder.build` imports `builder.levels.export` at the top. Tested in the
+   frozen exe 2026-12-11 (v1.1.0 exe, real disc, read-only map tools): ae_fossil_field built, exit 0.
 
 `--dev` is not an option: the CLI refuses it with a plain message, `build()` is always called with `dev=False`,
 `devtools/` is not in the bundle, and neither is the `builder.devbridge` module (imported by `build()` only when

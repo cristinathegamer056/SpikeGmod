@@ -88,21 +88,8 @@ local function drawRacing(cl)
     text("Finish closes in " .. R.clock(math.max(0, left)), "SRMid", x, ScrH() * 0.04 + 58,
       left <= 10 and Color(255, 90, 80) or GOLD)
   end
-  if row and not done and row[5] ~= 1 then
-    local k = row[2] + 1
-    local c = cl.course
-    local g = c and c.g and c.g[k + 1]
-    local lp = LocalPlayer()
-    if g and IsValid(lp) then
-      -- the arrow itself is 3D, above Spike (cl_world.lua, core/sr_arrow.lua): here its gate, distance and height
-      local p = lp:GetPos()
-      local ay = ScrH() * 0.04 + 110
-      local dist = row[3] >= 0 and row[3] or math.floor(math.sqrt((g[1] - p.x) ^ 2 + (g[2] - p.y) ^ 2))
-      text(string.format("%s  %d u", k == (cl.ncp or 0) and "Finish" or ("Checkpoint " .. k), dist), "SRSmall", x, ay)
-      local hint = SR.Arrow.hint(g[3] - p.z)   -- "↑ 120 u" / "↓ 120 u" past 64 u up / down
-      if hint then text(hint, "SRSmall", x, ay + 24, g[3] > p.z and Color(140, 220, 255) or Color(255, 170, 110)) end
-    end
-  end
+  -- No next-gate text (name, distance or height) under the timer: the 3D arrow above Spike guides (cl_world.lua,
+  -- core/sr_arrow.lua; user, s10)
   if pos then
     -- [helper/racehud] the position block keeps clear of the vanilla gadget cross / slingback panel (top right):
     -- core/hud_layout.lua corner_block around SpikeGmod.HudAvoidRects() (hud.lua)

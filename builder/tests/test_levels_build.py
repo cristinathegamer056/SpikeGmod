@@ -67,6 +67,8 @@ def is_num(x): return isinstance(x, (int, float)) and not isinstance(x, bool) an
 
 def validate(d):
     """Python copy of SpikeGmod.Levels.validate (movers.lua) + the fields the movers / texanims read."""
+    for k in ('movers', 'texanims'):
+        if d.get(k) == {}: d[k] = []                         # an empty Lua table reads back as {}
     assert isinstance(d, dict) and isinstance(d.get('movers'), list) and isinstance(d.get('texanims'), list), d
     for m in d['movers']:
         assert m['kind'] == 'rotate', m                       # morph movers have no entity: never written
@@ -230,7 +232,9 @@ class ExportLevelsTests(unittest.TestCase):
         self.assertIn('maps will be skipped', '\n'.join(O.plan('d.bin', 'o', sm, g, False)))
         for t in ('vbsp', 'vvis', 'vrad'): touch(os.path.join(g, 'bin', t + '.exe'))
         self.assertIn('Level map tools: %s' % os.path.join(g, 'bin'), '\n'.join(O.plan('d.bin', 'o', sm, g, False)))
-        self.assertFalse([l for l in O.plan('d.bin', 'o', sm, g, False, levels=False) if 'map' in l.lower()])
+        here = os.path.abspath('.').lower()   # the checkout's own path may contain 'map' (a worktree name)
+        self.assertFalse([l for l in O.plan('d.bin', 'o', sm, g, False, levels=False)
+                          if 'map' in l.lower().replace(here, '')])
 
     @unittest.skipUnless(os.path.isfile(STUDIOMDL) and os.path.isdir(GMOD), 'needs tools/studiomdl and Garry\'s Mod')
     def test_level_failure_isolated(self):
@@ -267,14 +271,20 @@ class DiscBuildTests(unittest.TestCase):
     def tearDownClass(cls): shutil.rmtree(cls.tmp, True)
 
     def test_build_writes_maps(self):
-        self.assertEqual(self.got, ['ae_fossil_field', 'ae_time_station'], self.log.getvalue())
+        self.assertEqual(self.got, ['ae_fossil_field', 'ae_time_station', 'ae_stadium_attack'], self.log.getvalue())
         for name in self.got:
             bsp = os.path.join(self.base, 'maps', name + '.bsp')
             self.assertTrue(os.path.isfile(bsp), name)
             data = os.path.join(self.base, *export.DATA_DIR.split('/'), name + '.lua')
             with open(data, encoding='utf-8') as f: d = lua_value(f.read())
             validate(d)
-            self.assertTrue(d['movers'] and d['texanims'], name)
+            if name == 'ae_stadium_attack':   # nothing moves there (docs/stadium.md); hazards + the vanilla course
+                self.assertEqual(d['movers'], []); self.assertTrue(d['texanims'])
+                self.assertEqual([v['kind'] for v in d['volumes']], ['lava', 'lava', 'kill'])
+                self.assertEqual(len(d['surfaces']), 54); self.assertEqual(d['course']['yaw'], 180)
+                self.assertTrue(os.path.isfile(os.path.join(self.base, 'materials', 'ae', name, 'water.vmt')))
+            else:
+                self.assertTrue(d['movers'] and d['texanims'], name)
             mdl = os.path.join(self.base, 'models', 'ae', name); mat = os.path.join(self.base, 'materials', 'ae', name)
             self.assertTrue([f for f in os.listdir(mdl) if f.endswith('.mdl')], name)
             self.assertTrue([f for f in os.listdir(mat) if f.endswith('.vtf')], name)

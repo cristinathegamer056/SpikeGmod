@@ -37,7 +37,7 @@ M.MIN_MOVE = 3.75            -- CHOICE: same as anim_pick MIN_MOVE
 M.REACT_SEQ = {hurt = "hurt", hurt_2 = "hurt_2", knock = "knockdown_start", knock_air = "knockdown_air",
                knock_land = "knockdown_land", knock_lie = "knockdown_lie", knock_getup = "knockdown_getup",
                launch = "launched", trip = "trip", trip_end = "trip_getup", hard_land = "hard_landing",
-               swim_hurt = "swim_hurt",
+               swim_hurt = "swim_hurt", lava = "anim_77",   -- [helper/stadium-map] anim 77 has no name (apeexport)
                -- core states with their own sequence (helper/react: ground pound, crouch stand-up, crawl hide)
                pound_start = "pound_start", pound = "pound_flip", pound_fall = "pound_fall", pound_land = "pound_land",
                pound_hurt = "pound_land_hurt", crouch_up = "crouch_standup", hide_start = "hide_start",
@@ -96,6 +96,9 @@ end
 M.VICTORY_SEQ = "victory"
 function M.pick(s, base)
   if s.victory then return M.VICTORY_SEQ, 1, true end
+  -- [helper/victory-warp] the exit after the pose (core/victory.lua M.EXIT): idle, jump_start, jump,
+  -- double_jump_start, double_jump; 1 frame per tick, played once (mode 13 then holds the last one)
+  if s.victorySeq then return s.victorySeq, 1, false end
   local rs = s.gait and M.REACT_SEQ[s.gait]
   if rs then return rs, 1, M.REACT_LOOP[rs] == true end
   local ms = s.gait and M.MOVES2_SEQ[s.gait]                                       -- helper/moves2

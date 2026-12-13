@@ -16,7 +16,7 @@ class TestTable(unittest.TestCase):
         self.assertEqual(len(files), len(set(files)))
         self.assertEqual(sorted({i for i in ids if ids.count(i) > 1}), sorted(X.SHARED_IDS))   # only declared sharing
         for r in X.SOUNDS:
-            self.assertIn(r[1], ('spike', 'club', 'net', 'monkey', 'capture', 'pickup', 'sling', 'radar', 'hoop', 'flyer', 'punch', 'rccar', 'waternet', 'spawn', 'countdown'))   # [helper/mhsound]   # helper/rccar, [helper/sounds2], [helper/spawnfx]
+            self.assertIn(r[1], ('spike', 'club', 'net', 'monkey', 'capture', 'pickup', 'sling', 'radar', 'hoop', 'flyer', 'punch', 'rccar', 'waternet', 'spawn', 'countdown', 'level'))   # [helper/mhsound]   # helper/rccar, [helper/sounds2], [helper/spawnfx], [helper/stadium-spikes]
             self.assertTrue(r[4].startswith('CHAN_'))
             self.assertTrue(r[5])   # every label says where it comes from
 
@@ -161,7 +161,7 @@ class TestDisc(unittest.TestCase):
 
     def test_every_sound_written_no_warnings(self):
         self.assertEqual(self.warn, [])
-        self.assertEqual(sorted(self.by), sorted(r[0] for r in X.SOUNDS))
+        self.assertEqual(sorted(self.by), sorted(r[0] for r in X.SOUNDS + X.LEVEL_SOUNDS))
         for m in self.man:
             p = os.path.join(self.base, 'sound', *m['file'].split('/'))
             with wave.open(p) as w:
@@ -188,7 +188,7 @@ class TestDisc(unittest.TestCase):
         from builder.disc import open_disc
         with open_disc(DISC) as d:
             exe = S.exe_bytes(d); S.load_pitch_table(exe); cb = S.common_bank(d); ids = S.sound_ids(exe)
-        raws = [m['name'] for m in self.man if m['kind'] == 'raw']
+        raws = [m['name'] for m in self.man if m['kind'] == 'raw' and 'bank' not in m]   # level bank: test_jake_voice_jump
         self.assertIn('spike_voice_hurt', raws); self.assertIn('spike_jump', raws)
         for name in raws:
             m = self.by[name]
@@ -293,9 +293,33 @@ class TestDisc(unittest.TestCase):
         for n in ('club_hit', 'monkey_alert', 'capture_1', 'capture_7', 'capture_monkey'):
             self.assertEqual((self.by[n]['kind'], self.by[n]['channels'], self.by[n]['rate']), ('render', 2, 44100), n)
 
+    def test_jake_voice_jump(self):   # [helper/jakegrunt] SE 177 = DAT 27 SE bank g0 i5, raw, bit exact
+        m = self.by['jake_voice_jump']
+        self.assertEqual((m['id'], m['se'], m['bank'], m['file'], m['channel']),
+                         (177, [0, 5], 27, 'spikegmod/jake/voice_jump.wav', 'CHAN_VOICE'))
+        self.assertEqual(m['kind'], 'raw')
+        from builder.disc import open_disc
+        with open_disc(DISC) as d:
+            exe = S.exe_bytes(d); S.load_pitch_table(exe); ids = S.sound_ids(exe); _, se = S.level_banks(d, 27)
+        self.assertEqual(ids[177], (2, 0, 5))   # EXE id table: level bank slot, g0 i5
+        ev = se.events(0, 5)
+        self.assertEqual([e[2] for e in ev if e[1] == 'key'], [(33, 100, 0)])   # docs/jake.md: one note, key 33 vel 100
+        t = se.se_programs[0].tones_for(33)[0]
+        pcm, _, _ = se.sample(t)
+        with wave.open(os.path.join(self.base, 'sound', 'spikegmod', 'jake', 'voice_jump.wav')) as w:
+            self.assertEqual(w.getframerate(), m['rate'])
+            got = list(struct.unpack('<%dh' % w.getnframes(), w.readframes(w.getnframes())))
+        if not m['envelope_baked']: self.assertEqual(got, pcm)
+        else: self.assertEqual(len(got), len(pcm))
+        self.assertAlmostEqual(m['samples'] / m['rate'], 0.39, delta=0.03)   # 0.39 s (docs/jake.md)
+        vl, vr = S.driver_volume(se.se_programs[0].vol, se.velcurve[100], t.vol, t.pan)
+        self.assertEqual(m['vol_regs'], [vl, vr])
+        with open(os.path.join(self.base, 'lua', 'spikegmod', 'sound_data.lua')) as f: lua = f.read()
+        self.assertIn('jake_voice_jump = {file = "spikegmod/jake/voice_jump.wav"', lua)
+
     def test_manifest_and_lua_events(self):
         with open(os.path.join(self.base, 'sound', 'spikegmod', 'manifest.json')) as f: man = json.load(f)
-        self.assertEqual(len(man['sounds']), len(X.SOUNDS))
+        self.assertEqual(len(man['sounds']), len(X.SOUNDS) + len(X.LEVEL_SOUNDS))
         ev = man['anim_events']
         self.assertEqual(ev['main']['jump_start'], [[0, 'spike_jump']])
         self.assertEqual(ev['main']['run'], [[4, 'spike_step_a'], [9, 'spike_step_b']])

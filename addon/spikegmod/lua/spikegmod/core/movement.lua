@@ -78,6 +78,14 @@ M.BUMP_REPEAT = 6                    -- EXE 0x80067414: hit while in 27/28 with 
 M.TRIP_STOP = 4                      -- EXE cond 32 (0x80065BB0): |+0x30|, |+0x38| <= 4 PSX/tick
 M.REACT = {hurt = 17, hurt_2 = 21, knock = 5, knock_air = 0, knock_land = 13, knock_lie = 14, knock_getup = 15,
            launch = 0, trip = 0, trip_end = 13, hard_land = 64}            -- frames (range table, GAME DATA)
+-- [helper/stadium-map] Hurting floor (lava, docs/stadium.md "Surfaces"; EXE 0x80062508 rows 1-3): anim 77 (motion 8,
+-- stand still; class D) held while +0xF1 = 15 counts down (0x80067034), then vy = 0xFFF80000 >> 12... = -128
+-- PSX/tick and anim 43 (launch: air control until the ground). MEASURED (research copy, Stadium lava): 15 ticks of
+-- 77 without movement, vy -122.6 a tick later (-128 + gravity), 392 u up, ~47 ticks in the air, one hit per bounce.
+-- The glue (spikegmod/levels/hazards.lua) calls M.lavaHit and does Damage(1) + PlaySe 51 itself.
+M.LAVA_HOLD = 15
+M.LAVA_VY = -128 * 4096
+M.REACT.lava = M.LAVA_HOLD
 M.FRAMES.swim_hurt = 14
 -- Ground pound (helper/react, EXE + GAME DATA; docs/moves_study.md "Ground pound"): rows 8 / 9 / 10 / 54 (also 12 /
 -- 13 / 25 / 26, not core states) cond 11 (0x80065214: no left stick and L3 held) -> 21 pound_start (4 f) -> 22
@@ -97,6 +105,7 @@ M.CLASS = {idle = 1, walk = 2, jog = 2, run = 3, jump_start = 4, jump = 4, djump
            hurt_2 = 0, knock = 13, knock_air = 13, knock_land = 13, knock_lie = 13, knock_getup = 13, launch = 0,
            trip = 10, trip_end = 0, hard_land = 13, pound_start = 11, pound = 11, pound_fall = 11, pound_land = 0,
            pound_hurt = 0, crouch_up = 0, hide_start = 8, hide = 8, hide_end = 8, crawl_swing = 8}
+M.CLASS.lava = 13                    -- [helper/stadium-map] anim 77: class D (docs/stadium.md, GAME DATA)
 local RISE = {knock = true, knock_air = true, launch = true}   -- may leave the ground (vy < 0 from the knock)
 M.RISE = RISE
 -- helper/hoop (begin): Super Hoop core states (functions at the end of this file). "hoop" = the hoop set's anims
@@ -514,6 +523,7 @@ function M.tick(s, inp)
   end
   tx, tz = M.slopeStep(s, inp, tx, tz, grounded and s.vy >= 0)    -- helper/moves2: slope scale / push, wall bump
 
+  if a == "lava" then s.vx, s.vz = 0, 0; tx, tz = 0, 0 end       -- [helper/stadium-map] motion 8: stand still
   if a == "pound_start" or a == "pound" then                      -- motion 9: whole velocity 0, no limiter
     s.vx, s.vy, s.vz = 0, 0, 0
     tx, tz = 0, 0
@@ -562,11 +572,21 @@ function M.reactRows(s, a, landed, pressed)
     if s.t >= n then enter(s, "idle"); s.blink = M.BLINK_TICKS end          -- row 33 -> 0, action 37
   elseif a == "launch" then
     if landed then enter(s, "idle"); M.landAction(s) end         -- row 43, cond 19 -> 0, action 12
+  elseif a == "lava" then                                        -- [helper/stadium-map] 77 -> 43 (0x80067034)
+    if s.t >= n then s.vy = M.LAVA_VY; enter(s, "launch") end
   elseif a == "trip" then
     local ix, iz = trunc(s.vx / 4096), trunc(s.vz / 4096)
     if pressed then enter(s, "jump_start"); M.actionJump(s)      -- row 47, cond 49 -> 8, action 1
     elseif abs(ix) <= M.TRIP_STOP and abs(iz) <= M.TRIP_STOP then enter(s, "trip_end") end   -- cond 32 -> 48
   end
+end
+
+-- [helper/stadium-map] Spike lands on a hurting floor (EXE 0x80062508: rows 1-3, only if not already in anim 77).
+-- Returns true when the hit starts (the glue then applies Damage(1) and the sound).
+function M.lavaHit(s)
+  if s.anim == "lava" then return false end
+  enter(s, "lava"); s.vx, s.vz, s.vy = 0, 0, 0
+  return true
 end
 
 -- Landing action 12 (0x80066770): the fall counter +0xFC >= 6 -> hard landing (anim 75; Damage(1) is GMod's fall
@@ -734,6 +754,7 @@ M.SWIM_SPEED = 21          -- EXE 0x8006219C: target = body direction * 21 PSX/t
 M.SWIM_DASH = 32           -- EXE 0x80062124: jump (R1/R2) held: body direction << 5 = 32 PSX/tick
 M.SWIM_RISE = 10           -- EXE 0x800620DC: tread target vy = -0xA000 (up 10/tick); MEASURED rise 10/tick
 M.SWIM_ACCEL = 0x1000      -- EXE 0x80066ADC(0x1000): 3-D limiter, 1 PSX/tick per tick
+M.SWIM_ENTRY_VY = 14       -- MEASURED-fit: max downward PSX/tick on entering the water (see swimTick)
 M.TURN_STEP_SWIM = 0x71    -- EXE 0x80061918: 9.93 deg/tick toward the stick; MEASURED 49.5 deg in 5 ticks
 M.PITCH_MAX = 0x300        -- EXE 0x80061958/0x80061974: body pitch target +-0x300 = 67.5 deg
 M.PITCH_STEP = 0x20        -- EXE 0x800619A4: pitch moves at most 0x20 (2.8 deg) per tick; MEASURED 32/tick
@@ -789,6 +810,10 @@ function M.swimTick(s, inp)
   if hurt and s.t >= M.FRAMES.swim_hurt then enter(s, "swim"); hurt = false end   -- row 76, end -> 71
   if not hurt and s.anim ~= "swim_idle" and s.anim ~= "swim" then   -- entering (0x800657F0): pitch 0, body = facing
     enter(s, "swim_idle"); s.pitch = 0; s.air = s.air or M.AIR_MAX
+    -- [helper/swim-entry] the fall speed is cut on entry: vanilla swims from feet 228 under the top and sinks only to
+    -- 326 (MEASURED, Stadium pool, docs/stadium.md). With the 1 PSX/tick limiter that needs ~14 PSX/tick downward at
+    -- entry. M.SWIM_ENTRY_VY = MEASURED-fit (the EXE line that cuts it is not traced: GUESS mechanism).
+    if s.vy > M.SWIM_ENTRY_VY * 4096 then s.vy = M.SWIM_ENTRY_VY * 4096 end
   end
   -- cond 48 (0x800659AC): jump pressed, dive not held, near the surface -> anim 8 + action 1 (jump out)
   if pressed and not inp.dive and inp.surface and not hurt then
@@ -1093,7 +1118,17 @@ function M.slopeStep(s, inp, tx, tz, onGround)
   if gx ~= 0 then tx = tdiv(tx * 512, floor(sqrt(gx * gx + 512 * 512))) end
   if gz ~= 0 then tz = tdiv(tz * 512, floor(sqrt(gz * gz + 512 * 512))) end
   if row.slide then
-    tx, tz = s.vx, s.vz                -- limiter(0): the previous velocity stays; the push is undone by the 2nd limiter(0)
+    -- [helper/stadium-map] rows 6 / 7 (EXE 0x8006262C..0x800626C4): no stick control (limiter(0): the previous
+    -- velocity), the wall bump unless the anim is class A (0x80062650; Spike lands in 66 wall_stop and keeps it),
+    -- the previous velocity halved while rising (vy < 0, 0x80062668), then + g * 56 per tick. MEASURED (Stadium
+    -- slide, research copy s8): vz +3.5 PSX/tick every tick (g 256 on the 1:2 ramp: 256 * 56 / 4096) up to the
+    -- per-axis clamp 64, anim 66 all the way down; the old reading "the push is undone" did not match the game.
+    tx, tz = s.vx, s.vz
+    -- bump direction not traced: (0, 0) always gives 66 (wall_stop), the anim MEASURED on the slide (GUESS: a trip
+    -- 47 when facing up the slide was not seen)
+    if M.CLASS[s.anim] ~= 10 then tx, tz = M.wallBump(s, 0, 0, tx, tz) end
+    if s.vy < 0 then tx, tz = trunc(tx / 2), trunc(tz / 2) end
+    tx, tz = tx + gx * M.SLOPE_PUSH, tz + gz * M.SLOPE_PUSH
   elseif (not s.ee) or abs(gx) > row.e or abs(gz) > row.e then
     tx, tz = M.limit(s.vx, s.vz, tx, tz, row.slow)
     s.ee = false

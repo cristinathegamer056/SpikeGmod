@@ -58,6 +58,7 @@ end
 -- Queue a hit from a source position (a Vector or nil) with a knock code.
 function M.Hit(ply, from, code)
   if not isSpikeMoving(ply) then return end
+  if SpikeGmod.Victory and SpikeGmod.Victory.Hidden(ply) then return end   -- [helper/victory-warp] warped out
   local p = ply:GetPos()
   local dx, dz
   if from then dx, dz = M.DirTo(p.x, p.y, from.x, from.y) end
@@ -70,9 +71,11 @@ if SERVER then
     if not took or not IsValid(ent) or not ent:IsPlayer() or not ent:Alive() then return end
     if dmg:IsFallDamage() then return end                              -- the landing is the core's (anim 75)
     if bit.band(dmg:GetDamageType(), DMG_DROWN or 16384) ~= 0 then return end
+    if ent.SpikeLavaHit then return end   -- [helper/stadium-map] lava: its own reaction (anim 77, levels/hazards.lua)
     local att, inf = dmg:GetAttacker(), dmg:GetInflictor()
     local monkey = ent.SpikeHitSounds ~= nil                           -- set by SpikeGmod.MonkeyHurt
-    local code = M.CodeFor({monkey = monkey, pulse = monkey and IsValid(att) and att == inf,
+    -- [helper/stadium-spikes] a level hazard sets its own vanilla knock code around TakeDamageInfo (spike balls 0x203)
+    local code = ent.SpikeKnockCode or M.CodeFor({monkey = monkey, pulse = monkey and IsValid(att) and att == inf,
                             blast = bit.band(dmg:GetDamageType(), DMG_BLAST or 64) ~= 0})
     local from
     if IsValid(att) and att ~= ent and not att:IsWorld() then from = att:GetPos()

@@ -225,4 +225,21 @@ function M.landSound(fallSpeed)
   return "spike_land"
 end
 
+-- --------------------------------------------------------------------------------------------- per-character swaps
+-- [helper/jakegrunt] A playable character's own sound in place of one of Spike's (docs/jake.md section 4/5). Jake:
+-- his jump grunt (SE 177, built as jake_voice_jump from the race bank DAT 27 g0 i5) in place of Spike's double-jump
+-- voice (133). Vanilla's CPU Jake grunts on EVERY jump (MEASURED); the player's Jake only on the double jump (user
+-- 2026-12-13, NOT VANILLA timing). Single jumps and every other sound stay Spike's.
+M.CHARACTER_SOUNDS = {
+  jake = {spike_voice_double_jump = "jake_voice_jump"},
+}
+-- name, character ("spike" / "jake" / nil), the sound table -> the name to play. Falls back to `name` when the
+-- character has no swap or its sound was not built.
+function M.characterSound(name, character, sounds)
+  local t = character and M.CHARACTER_SOUNDS[character]
+  local alt = t and t[name]
+  if alt and sounds and sounds[alt] then return alt end
+  return name
+end
+
 return M

@@ -194,3 +194,45 @@ class TestFossilField(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PlacementTurn(unittest.TestCase):
+    """Plain models are turned by the placement's high 16 bits: quarter = (hi >> 10) & 3 (EXE draw 0x80016294 reads
+    record +0x1C, stored by the loader 0x80032648 for every non-ring kind); q1: (x, y, z) -> (z, y, -x)."""
+
+    def test_quarter_turn_of_plain_model(self):
+        from builder.levels.leveldata import scene_objects, placement_quarter
+        models = stub_models(0)
+        v = models[0]['verts'][0]
+        for hi, q in ((0, 0), (0x17A, 0), (1024, 1), (2048, 2), (3072, 3), (0xE93, 3)):
+            self.assertEqual(placement_quarter(hi << 16, 'static'), q)
+            o = scene_objects(models, [(hi << 16, 10, 20, 30)])[0]
+            want = v.copy()
+            for _ in range(q): want = np.stack([want[:, 2], want[:, 1], -want[:, 0]], -1)
+            np.testing.assert_array_equal(o.model.verts, want)
+            self.assertEqual(o.rot, (0, 0, 0))
+
+    def test_ring_keeps_its_angle_not_a_quarter(self):
+        from builder.levels.leveldata import scene_objects, placement_quarter
+        models = stub_models(3)
+        self.assertEqual(placement_quarter(1024 << 16, 'ring'), 0)
+        o = scene_objects(models, [(1024 << 16, 0, 0, 0)])[0]
+        np.testing.assert_array_equal(o.model.verts, models[0]['verts'][0])
+        self.assertEqual(o.rot, (0, 1024, 0))
+
+
+@unittest.skipUnless(DISC, 'needs SPIKE_DISC')
+class StationPanelsTurned(unittest.TestCase):
+    """GAME DATA: the green room's (entry 314) models 37 / 41 at x = -1792 / -2304 carry 3072, at +1792 / +2304 1024."""
+
+    def test_green_room_quarters(self):
+        from builder.disc import Disc
+        from builder.levels.leveldata import parse_block
+        with Disc(DISC) as disc: meshes, _ = parse_block(disc.entry(314), 0x800)
+        panels = [m for m in meshes if m.model in (37, 41) and abs(m.pos[0]) in (1792, 2304)]
+        self.assertEqual(len(panels), 12)
+        for m in panels:
+            c = m.verts.mean(0)
+            # model 37 is 1024 wide (x) and 1536 deep (z) unturned: turned a quarter, its z extent is 1024
+            if m.model == 37: self.assertEqual(int(np.ptp(m.verts[:, 2])), 1024)
+            self.assertTrue(abs(c[0] - m.pos[0]) < 600)

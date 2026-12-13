@@ -355,5 +355,48 @@ end
 -- Arrow on the HUD: the yaw (degrees, GMod convention: 0 = +x, 90 = +y) from p to q.
 function M.yaw_to(p, q) return math.deg(math.atan2(q.y - p.y, q.x - p.x)) end
 
+-- ------------------------------------------------------------------------------------------------ vanilla course
+-- An Ape Escape map that carries its vanilla race (level data `course`, builder/levels/export.py level_extras;
+-- Stadium Attack, user 2026-12-12: the vanilla course instead of random checkpoints): Spike's start (facing yaw),
+-- no checkpoints, the goal box = the finish, the dash zones = the speed rings (their vanilla boxes). docs/RACE.md.
+-- Length / distance to the finish: straight (CHOICE: the vanilla course has no path data).
+function M.vanilla(vc)
+  local yaw = math.rad(vc.yaw or 0)
+  local start = {x = vc.start.x, y = vc.start.y, z = vc.start.z}
+  local g = vc.goal
+  local goal = {x = g.x, y = g.y, z = g.z}
+  local rings = {}
+  for i, d in ipairs(vc.dash or {}) do
+    local c = {x = (d.mins.x + d.maxs.x) / 2, y = (d.mins.y + d.maxs.y) / 2, z = (d.mins.z + d.maxs.z) / 2}
+    rings[i] = {pos = c, dir = d.axis == "y" and {x = 0, y = 1} or {x = 1, y = 0}, box = d}
+  end
+  return {course = {gates = 1, length = dist2d(start, goal), nodes = {}, legs = {}}, points = {start, goal},
+          rings = rings, start_dir = {x = math.cos(yaw), y = math.sin(yaw)}, nav = false, vanilla = true,
+          goal = {x = g.x, y = g.y, hx = g.hx, hy = g.hy}}
+end
+
+-- Vanilla region test (EXE 0x8009091C): |dx| <= half x, |dz| <= half z, floor <= feet <= top (inclusive).
+function M.in_box(b, p)
+  return p.x >= b.mins.x and p.x <= b.maxs.x and p.y >= b.mins.y and p.y <= b.maxs.y and p.z >= b.mins.z
+    and p.z <= b.maxs.z
+end
+
+-- The goal box (race overlay 0x8013D010 / 0x8013D060: |dx| < half x and |dz| < half z, strict, no height test).
+function M.in_goal(g, p) return math.abs(p.x - g.x) < g.hx and math.abs(p.y - g.y) < g.hy end
+
+-- The move p0 -> p1 (one race tick, 0.1 s = up to 48 u at the dash's 480 u/s) touched the test? Sampled every
+-- STEP u (CHOICE: vanilla tests every 1/30 s, at most 16 u apart).
+M.SAMPLE_STEP = 16
+function M.segment_hits(test, p0, p1)
+  local n = math.max(1, math.ceil(dist(p0, p1) / M.SAMPLE_STEP))
+  for k = 0, n do
+    local t = k / n
+    if test({x = p0.x + (p1.x - p0.x) * t, y = p0.y + (p1.y - p0.y) * t, z = p0.z + (p1.z - p0.z) * t}) then
+      return true
+    end
+  end
+  return false
+end
+
 M.dist2d = dist2d
 return M

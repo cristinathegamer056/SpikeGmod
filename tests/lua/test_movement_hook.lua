@@ -293,6 +293,21 @@ function T.l3_dives_under_water()
   if not ok then error(err, 0) end
 end
 
+function T.water_entry_does_not_sink_to_the_bottom()
+  -- MEASURED (Stadium pool, research copy s8, docs/stadium.md): swim starts at feet 228 under the top, lowest 326
+  -- (sinks ~98 more), then floats at 155. User s9: ours kept the fall speed and sank to the pool floor (768).
+  local Core = dofile("addon/spikegmod/lua/spikegmod/core/movement.lua")
+  local s = Core.new(0); s.anim = "fall"; s.vy = 64 * 4096; s.air = 600
+  local feet, low = 228, 228
+  for _ = 1, 300 do
+    Core.swimTick(s, {stick = {dx = 0, dy = 0, m = 0, class = 0}, feet = feet, deep = feet > 256, surface = feet <= 200})
+    feet = feet + s.vy / 4096
+    if feet > low then low = feet end
+  end
+  assert(low >= 300 and low <= 345, "lowest feet ~326 like vanilla, got " .. tostring(low))
+  assert(math.abs(feet - 156) < 8, "floats at the tread depth (the tread target dead band is 8), got " .. tostring(feet))
+end
+
 function T.water_net_off_keeps_surface_swim()
   local Core = dofile("addon/spikegmod/lua/spikegmod/core/movement.lua")
   local s = Core.new(0); s.anim = "swim"; s.pitch = 0; s.air = 600

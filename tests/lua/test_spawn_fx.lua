@@ -71,6 +71,48 @@ function T.timeline_follows_the_exe_counter()
   eq(s[1].monkey, nil, "no capture copy")
 end
 
+-- [helper/victory-warp] the exit warp (mode 13, EXE 0x8006CC28; MEASURED counter timing): rings / sphere / glow at
+-- t = 1, sparks and the column at 7, no bolts, sounds 12 + 10; the stretch grows and he is hidden from t = 8.
+local function runExit(seed)
+  local st, out = C.newExit(seed or 99), {}
+  for _ = 1, 300 do
+    out[#out + 1] = C.step(st)
+    if C.done(st) then return out, st end
+  end
+  error("the exit never ends")
+end
+
+function T.exit_timeline_follows_the_exe()
+  local s = runExit()
+  eq(C.EXIT_FX, 16)
+  eq(#s[1].rings, 0, "t = 0: only list 0x112")
+  -- t = 1: tilted rings with delays 0 / 2 / 4 / 6, the glow, the sphere 56 -> 224, two growing rings (delays 4, 10)
+  eq(count(s[2], "burst_tilt"), 1); eq(count(s[4], "burst_tilt"), 2); eq(count(s[6], "burst_tilt"), 3)
+  eq(count(s[8], "burst_tilt"), 4)
+  eq(count(s[2], "glow_disc"), 1)
+  eq(#s[2].spheres, 1); eq(s[2].spheres[1].r, 56, "224 >> 2")
+  eq(count(s[5], "burst_grow"), 0); eq(count(s[6], "burst_grow"), 1); eq(count(s[12], "burst_grow"), 2)
+  -- t = 7: the column ring and 40 sparks (drawn from the next tick)
+  eq(count(s[7], "column_b"), 0); eq(count(s[8], "column_b"), 1)
+  local sparks = 0
+  for _, sp in ipairs(s[9].sprites) do if sp.tex == "spark" then sparks = sparks + 1 end end
+  assert(sparks >= 40, "40 x 0x29: " .. sparks)
+  for k = 1, #s do eq(#s[k].bolts, 0, "no bolts in the exit") end
+  eq(table.concat(C.exitSoundsAt(1), " "), "spawn_12"); eq(table.concat(C.exitSoundsAt(7), " "), "spawn_10")
+  assert(C.exitSoundsAt(0) == nil and C.exitSoundsAt(29) == nil)
+  local a, b = runExit(5), runExit(5)
+  eq(#a, #b)
+end
+
+function T.exit_draw_stretches_then_hides()
+  assert(C.exitDraw(nil) == nil and C.exitDraw(-1) == nil and C.exitDraw(0) == nil)
+  local d = C.exitDraw(1)
+  near(d.sxz, 7 / 8, 1e-12); near(d.sy, 1.5, 1e-12)
+  d = C.exitDraw(7)
+  near(d.sxz, 1 / 8, 1e-12); near(d.sy, 4.5, 1e-12)
+  assert(C.exitDraw(8).hidden and C.exitDraw(500).hidden, "the counter only counts up: hidden for good")
+end
+
 function T.same_seed_same_warp_other_seed_differs()
   local a, b, c = run(42), run(42), run(43)
   eq(#a, #b)
@@ -178,7 +220,7 @@ local function glue(opts, fn)
 end
 
 local function ply(model, z)
-  local p = {model = model, pos = vec(0, 0, z or 0), nw = {}, alive = true}
+  local p = {model = model, pos = vec(0, 0, z or 0), nw = {}, alive = true, SpikeWarpReady = true}
   function p:GetModel() return self.model end
   function p:Alive() return self.alive end
   function p:GetPos() return self.pos end
@@ -211,6 +253,27 @@ function T.spawn_lifts_holds_and_sends_the_effect()
     assert(not M.Holding(p), "control back after 30 ticks")
     env.hooks["PlayerDeath:spikegmod_spawnfx"](p)
     eq(p.nw.SpikeWarpStart, 0)
+  end)
+end
+
+function T.first_spawn_waits_until_the_client_has_loaded()
+  glue({}, function(M, env)
+    local p = ply("spike", 10); p.SpikeWarpReady = nil
+    env.hooks["PlayerSpawn:spikegmod_spawnfx"](p); env.timers[1]()
+    eq(#env.effects, 0, "still loading: no warp yet"); assert(not M.Holding(p)); eq(p.pos.z, 10)
+    M.ClientReady(p)
+    eq(#env.effects, 1, "warps once loaded"); assert(M.Holding(p))
+    M.ClientReady(p); eq(#env.effects, 1, "once")
+    env.hooks["PlayerSpawn:spikegmod_spawnfx"](p); env.timers[2]()
+    eq(#env.effects, 2, "respawn: at once")
+    local b = ply("spike"); b.SpikeWarpReady = nil
+    function b:IsBot() return true end
+    env.hooks["PlayerSpawn:spikegmod_spawnfx"](b); env.timers[3]()
+    eq(#env.effects, 3, "bots do not wait")
+    local d = ply("spike"); d.SpikeWarpReady = nil
+    env.hooks["PlayerSpawn:spikegmod_spawnfx"](d); env.timers[4]()
+    env.hooks["PlayerDeath:spikegmod_spawnfx"](d); d.alive = false
+    M.ClientReady(d); eq(#env.effects, 3, "died while loading: no warp")
   end)
 end
 

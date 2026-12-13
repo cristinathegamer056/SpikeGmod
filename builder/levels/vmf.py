@@ -14,6 +14,7 @@ import math
 import numpy as np
 
 from builder.levels.chunks import gm, role, is_ground_patch, GROUND_PATCH_SOLID, tris_of
+from builder.levels import columns
 
 # --- the shell ---
 MARGIN = 128          # CHOICE: GMod units of open space between the level's box and the sky walls
@@ -21,6 +22,18 @@ WALL = 16             # CHOICE: sky wall thickness (GMod units)
 GRID = 16             # CHOICE: the room's corners are rounded outwards to this grid (whole-unit brush planes)
 WORLD_LIMIT = 16384   # PUBLIC INFO: Source's coordinate limit (+-16384)
 SKY_MATERIAL = 'TOOLS/TOOLSSKYBOX'
+NODRAW_MATERIAL = 'TOOLS/TOOLSNODRAW'   # PUBLIC INFO: Valve's nodraw tool material (%compilenodraw); GMod ships it
+                                        # (sourceengine/hl2_misc_dir.vpk), the compile stages its own copy
+# s8 (helper/stadium-map): levels with column collision (Level.solids, builder/levels/columns.py) get one func_detail
+# of nodraw brushes = the vanilla floors and walls (CHOICE: func_detail, so the invisible brushes never cut the
+# visibility of the see-through scenery). Water volumes (Level.volumes 'water') become world water brushes: the top
+# face WATER_MATERIAL (ours, written by the build next to the level's materials), the other faces nodraw.
+# s10 (helper/fossil-borders): levels with edge walls (Level.clips, leveldata.edge_walls: Fossil Field) get one more
+# func_detail of CLIP brushes (players and NPCs collide; no faces, no shadow in vrad, bullets / props / vis pass): the
+# vanilla edge walls, invisible, while the level keeps its render-mesh collision. CHOICE: clip, not nodraw, so the
+# compiled picture and lighting stay as they were (the walls are not opaque to vrad).
+CLIP_MATERIAL = 'TOOLS/TOOLSCLIP'       # PUBLIC INFO: Valve's clip tool material (%compileclip); the compile stages it
+WATER_MATERIAL = 'ae/%s/water'          # CHOICE look (vanilla draws its own see-through water surface model)
 SKYNAME = 'painted'   # CHOICE: GMod's stock 2D sky (gm_construct's); the level's own sky model is placed as a prop
                       # inside the room and normally hides it (the dev level notes (private; players: README.md "Levels") "Map shell")
 
@@ -102,6 +115,9 @@ def solid_triangles(level):
             for t in tris_of(len(f['idx'])): tris.append(g[[f['idx'][i] for i in t]])
     for m in level.meshes:
         if m.kind == 'terrain': add(m.verts, m.faces)
+    for sd in getattr(level, 'solids', None) or ():          # column collision (Stadium Attack): brushes
+        for f in columns.prism_faces(sd):
+            for k in range(1, len(f) - 1): tris.append(np.array([f[0], f[k], f[k + 1]]))
     for o in level.objects:
         patch = GROUND_PATCH_SOLID and is_ground_patch(o, level.ground)
         if not (o.solid or patch): continue
@@ -224,6 +240,30 @@ def _side_planes(b0, b1):
     ]
 
 
+def water_box_faces(v):
+    """Faces (columns.prism_faces order: top first) of a water volume's box in GMod units: x +- size x, z +- size z,
+    from its bottom up to its top (volume_info mins / maxs, PSX y down)."""
+    (x0, ytop, z0), (x1, ybot, z1) = v['mins'], v['maxs']
+    return columns.prism_faces(dict(poly=[(x0, z0), (x1, z0), (x1, z1), (x0, z1)], bottom=-ybot, top=(-ytop, 0, 0)))
+
+
+def _brush(w, faces, material):
+    """One VMF solid from convex faces (GMod polygons, counter-clockwise seen from outside): each side's plane
+    is 3 of its points in vbsp's order (normal = (p0 - p1) x (p2 - p1) points out). material(k) names face k."""
+    w.open('solid'); w.kv('id', w.id())
+    for k, f in enumerate(faces):
+        a, b, c = np.array(f[0]), np.array(f[1]), np.array(f[2])
+        n = np.cross(b - a, c - a); n = n / np.linalg.norm(n)
+        u = (b - a) / np.linalg.norm(b - a); v = np.cross(n, u)
+        w.open('side'); w.kv('id', w.id())
+        w.kv('plane', ' '.join('(%s)' % vtext(p) for p in (f[1], f[0], f[2])))
+        w.kv('material', material(k))
+        w.kv('uaxis', '[%s 0] 0.25' % vtext(u)); w.kv('vaxis', '[%s 0] 0.25' % vtext(v))
+        w.kv('rotation', '0'); w.kv('lightmapscale', '16'); w.kv('smoothing_groups', '0')
+        w.close()
+    w.close()
+
+
 def _prop(model, origin, angles, solid):
     return [('model', 'models/' + model), ('origin', vtext(origin)), ('angles', vtext(angles)),
             ('solid', '6' if solid else '0'), ('skin', '0'), ('disableshadows', '1'), ('fademindist', '-1'),
@@ -242,6 +282,9 @@ def write_vmf(path, name, chunks, level, spawns=8):
     w.open('world')
     w.kv('id', w.id()); w.kv('mapversion', '1'); w.kv('classname', 'worldspawn'); w.kv('skyname', SKYNAME)
     w.kv('message', name); w.kv('maxpropscreenwidth', '-1')
+    water = WATER_MATERIAL % name
+    for v in [v for v in getattr(level, 'volumes', ()) if v['what'] == 'water']:
+        _brush(w, water_box_faces(v), lambda k: water if k == 0 else NODRAW_MATERIAL)
     for b0, b1 in shell_boxes(lo, hi):
         w.open('solid'); w.kv('id', w.id())
         for pts, ua, va in _side_planes(b0, b1):
@@ -264,8 +307,19 @@ def write_vmf(path, name, chunks, level, spawns=8):
             w.entity('prop_dynamic', [('targetname', mover_entity_name(j.mover))] + _prop(j.model, j.origin, j.angles, j.solid)
                      + [('DisableBoneFollowers', '1'), ('spawnflags', '0'), ('StartDisabled', '0'),
                         ('RandomAnimation', '0'), ('rendercolor', '255 255 255'), ('renderamt', '255')])
+    solids = getattr(level, 'solids', None)
+    if solids:
+        w.open('entity'); w.kv('id', w.id()); w.kv('classname', 'func_detail')
+        for sd in solids: _brush(w, columns.prism_faces(sd), lambda k: NODRAW_MATERIAL)
+        w.close()
+    clips = getattr(level, 'clips', None)
+    if clips:
+        w.open('entity'); w.kv('id', w.id()); w.kv('classname', 'func_detail')
+        for sd in clips: _brush(w, columns.prism_faces(sd), lambda k: CLIP_MATERIAL)
+        w.close()
+    yaw = SPAWN_YAW if getattr(level, 'spawn_yaw', None) is None else level.spawn_yaw
     for p in starts:
-        w.entity('info_player_start', [('origin', vtext(p)), ('angles', vtext((0, SPAWN_YAW, 0)))])
+        w.entity('info_player_start', [('origin', vtext(p)), ('angles', vtext((0, yaw, 0)))])
     light = starts[0] + np.array([0, 0, 64.0])
     w.entity('light_environment', [('origin', vtext(light))] + sorted(LIGHT.items()))
     w.open('cameras'); w.kv('activecamera', '-1'); w.close()

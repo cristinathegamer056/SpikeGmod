@@ -297,7 +297,8 @@ if SERVER then
     local me = self:GetPos()
     local spikeOnly = self.AIOn() and SpikeGmod.IsSpike   -- [helper/monkeyai] targets: Spike / Jake players only
     for _, ply in ipairs(player.GetAll()) do
-      if IsValid(ply) and ply:Alive() and (not spikeOnly or SpikeGmod.IsSpike(ply)) then
+      local gone = SpikeGmod.Victory and SpikeGmod.Victory.Hidden(ply)   -- [helper/victory-warp] warped out: not a target
+      if IsValid(ply) and ply:Alive() and not gone and (not spikeOnly or SpikeGmod.IsSpike(ply)) then
         local d = me:Distance(ply:GetPos())
         if not bestD or d < bestD then best, bestD = ply, d end
       end

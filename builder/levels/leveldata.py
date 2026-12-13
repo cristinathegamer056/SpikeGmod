@@ -21,7 +21,17 @@ from builder.apeexport import tim_stream, sample_page
 # (entry 91 +0x4D0 holds 0x84C, the same table the game reads; checked by the disc test), start = Spike's start position
 # (s32 x, y, z at entry +0).
 LEVELS = {
-    'ae_fossil_field': dict(entry=91, tex=(90,), block=0x84C, table=0x4D0, start=0x0),
+    # s10 (helper/fossil-borders): edges='columns' = the vanilla edge walls (edge_walls; the dev level notes (private; players: README.md "Levels") "Edge walls").
+    'ae_fossil_field': dict(entry=91, tex=(90,), block=0x84C, table=0x4D0, start=0x0, edges='columns'),
+    # Stadium Attack (docs/stadium.md, s8): level id 0x13, DAT 287 TIM stream + 288 level piece; no height map.
+    # start: entry +0 as Fossil Field = (5559, -3072, -10527), the far -z end (the goal box is at z 11520). MEASURED
+    # s8 (research copy, twice): Spike starts exactly there, facing -x (entry +0x18 = (-4094, 0, 0); docs/stadium.md).
+    # s8 (helper/stadium-map): collision = the vanilla columns + solid hit boxes (builder/levels/columns.py; the see-
+    # through slide and glass walls are columns, not solid models), spawn facing -x (yaw 180: start camera MEASURED
+    # behind Spike on +x, entry +0x18 = (-4094, 0, 0)), the race course (goal = overlay object at entry +0x1FAA4,
+    # dash zones = world hit objects 8 / 9, docs/RACE.md), hazards = the kind-9 volumes (volume_info).
+    'ae_stadium_attack': dict(entry=288, tex=(287,), block=0x80C, table=0x4D0, start=0x0, collision='columns',
+                              spawn_yaw=180, goal=0x1FAA4, dash=(8, 9)),
 }
 
 # The Time Station hub (the dev level notes (private; players: README.md "Levels") "Time Station"). GAME DATA: the EXE load lists at 0x800A7F30 + 0x28 n (RAM
@@ -132,6 +142,17 @@ class Level:
     ground: Ground = None
     start: tuple = None                # Spike's start position (PSX units)
     areas: list = field(default_factory=list)        # several-area levels: dict(name, entry, turn, offset, ground)
+    # s8 (helper/stadium-map), levels with cfg collision='columns' (Stadium Attack):
+    solids: list = None                # columns.solids + columns.hit_box_solids prisms (PSX); the models are not solid
+    volumes: list = field(default_factory=list)      # volume_info dicts (+ 'index') of the kind-9 hit objects
+    course: dict = None                # dict(goal=(x, y, z, hx, hz), dash=[dict(pos, size, index)]) PSX, GAME DATA
+    # s10: where a player can be (view_points): (N, 3) PSX points over every vanilla floor column (cell corners, at the
+    # floor and VIEW_UP above it). chunks.never_seen drops faces back-facing from all of them. None = not known.
+    view_points: np.ndarray = None
+    spawn_yaw: float = None            # GMod yaw of the spawns (None: vmf.SPAWN_YAW)
+    # s10 (helper/fossil-borders), levels with cfg edges='columns' (Fossil Field): the edge-wall column prisms (PSX),
+    # written as invisible clip brushes (vmf.CLIP_MATERIAL); the rest of the level keeps its render-mesh collision
+    clips: list = None
 
 
 @dataclass
@@ -176,13 +197,48 @@ def parse_hit_objects(d, o):
     out = []
     for k in range(n):
         r = o + 2 + HIT_SIZE * k
-        x, y, z, sx, sy, sz, _, place, f10, kind = struct.unpack_from('<3h3hhhHB', d, r)
+        x, y, z, sx, sy, sz, _, place, f10, kind, cls, surface = struct.unpack_from('<3h3hhhHBBH', d, r)
         flags = struct.unpack_from('<H', d, r + 0x18)[0]
         way = struct.unpack_from('<h', d, r + 0x22)[0]
         px, py, pz = struct.unpack_from('<3h', d, r + 0x2A)
+        # cls (+0x13) and surface (+0x14): read for kind 9 volumes (volume_info; docs/stadium.md "Water, lava")
         out.append(dict(pos=(x, y, z), size=(sx, sy, sz), place=place, f10=f10, kind=kind, flags=flags,
-                        waypoint=way, periods=(px, py, pz)))
+                        waypoint=way, periods=(px, py, pz), cls=cls & 0xF, surface=surface))
     return out
+
+
+# docs/stadium.md "Surfaces" (EXE, static disassembly of research/captures/fossil_field_ram1.bin; MEASURED in
+# Stadium Attack with the research copy, s8). A surface word reaches Spike through the floor query 0x8004D8C0, which
+# writes its result at scratch 0x1F8003F0 (+8 = the surface): a collision column's +0xC, or a floor volume's +0x14.
+# Spike's ground code 0x80062430: row = (word >> 1) & 7 -> speed table 0x800AEF60 (16-byte rows); bit 0 = hurts.
+#   bit 0, row 0       -> Damage(5) + anim 45 (0x800625F4): the death floor (falls out of the level)
+#   bit 0, rows 1-3    -> anim 77 for 15 ticks, Damage(1), rumble (1, 150, 12), effect 0x8006C2E8(row) for 50 ticks,
+#                         PlaySe 52 / 51 / 53 (row 1 / 2 / 3), then vy = -128 PSX/tick + anim 43 (0x80067050): the
+#                         lava bounce (Stadium lava = surface 5 = row 2, sound 51)
+#   no bit 0, rows 6-7 -> limiter(0): no stick control, the slope slides Spike (the slide / the water banks)
+#   bit 0x4000         -> no ledge grab on this edge (0x80064114)
+def surface_effect(word):
+    """What a surface word does to Spike standing on it: 'kill', 'hurt', 'slide' or None (plain ground)."""
+    row = (word >> 1) & 7
+    if word & 1:
+        return 'kill' if row == 0 else ('hurt' if row <= 3 else None)
+    return 'slide' if row >= 6 else None
+
+
+HURT_SOUND = {1: 52, 2: 51, 3: 53}    # EXE 0x800625C4..0x800625E8: PlaySe id by surface row
+
+
+def volume_info(h):
+    """A kind-9 world hit object as a volume (EXE 0x800797F8, Spike's +0x138 = cls << 12 | depth): an axis box
+    x +- size x, z +- size z, y from pos.y - size.y (top, PSX y points down) to pos.y (bottom).
+    cls 1 = water (Spike swims; 0x80061364), 4 / 5 = a floor at the top whose surface is +0x14 (floor query
+    0x8004DD78: classes 0x400 / 0x500). None for other objects."""
+    if h['kind'] != 9: return None
+    (x, y, z), (sx, sy, sz) = h['pos'], h['size']
+    what = {1: 'water', 4: 'floor', 5: 'floor'}.get(h['cls'])
+    return dict(what=what, cls=h['cls'], mins=(x - sx, y - sy, z - sz), maxs=(x + sx, y, z + sz), top=y - sy,
+                surface=h['surface'] if what == 'floor' else None,
+                effect=surface_effect(h['surface']) if what == 'floor' else None)
 
 
 def ring_movers(hits, kind_of):
@@ -257,7 +313,7 @@ def scene_objects(models, placements, movers=None, ground=None):
         kind = kind_name(m['kind'])
         hi = struct.unpack('<h', struct.pack('<H', mi >> 16))[0]
         rot = (0, hi, 0) if kind == 'ring' else (0, 0, 0)          # EXE 0x80032660: RotMatrixY(high 16 bits)
-        v = m['verts']
+        v = turn_verts(m['verts'], placement_quarter(mi, kind))
         mesh = Mesh(verts=v[0], faces=m['faces'], model=mi & 0xFFFF, kind=kind, pos=(x, y, z),
                     frames=v if len(v) > 1 else None)
         out.append(SceneObject(mesh, (x, y, z), rot, is_solid(kind, v[0], m['faces'], (x, y, z), ground),
@@ -411,8 +467,7 @@ def parse_model(d, h):
 def parse_placements(d, o):
     """u32 count, then 12 B each: u32 model (low 16 bits = index, high 16 = per-placement value), s16 x, y, z, u16 0.
     The high 16 bits (EXE loader 0x80032558): kind 3 (ring) -> the start angle about y (RotMatrixY 0x80030890 on its
-    matrix); other kinds -> stored in the RAM record +0x1C, no reader found in the scenery draw (0x80017180,
-    0x80017EFC): GUESS unused for display (Fossil Field: model 20, values 0x17A and 0xE93)."""
+    matrix); other kinds -> stored in the RAM record +0x1C = quarter turns about y (placement_quarter; draw 0x80016294)."""
     n = words(d, o, 1)[0]
     return [struct.unpack_from('<IhhhH', d, o + 4 + 12 * k)[:4] for k in range(n)]
 
@@ -460,6 +515,21 @@ def terrain_mesh(g):
     return Mesh(verts=verts, faces=faces, kind='terrain')
 
 
+def placement_quarter(mi, kind):
+    """Quarter turns about y of a placement (EXE + GAME DATA, s8 2026-12-12): the loader (0x80032648) stores the
+    placement's high 16 bits in RAM record +0x1C for every kind but the ring (3, which takes them as RotMatrixY), and
+    the plain model draw 0x80016294 turns each vertex by q = (+0x1C >> 10) & 3: q1 (x, y, z) -> (z, y, -x), q2 (-x, y,
+    -z), q3 (-z, y, x) (= place_points' quarter turn). The low 10 bits do not show (Fossil Field 0x17A -> q0)."""
+    return 0 if kind == 'ring' else ((mi >> 16) >> 10) & 3
+
+
+def turn_verts(v, q):
+    """v (..., 3) turned q quarters about y (place_points' turn, no offset)."""
+    v = np.asarray(v)
+    for _ in range(q % 4): v = np.stack([v[..., 2], v[..., 1], -v[..., 0]], -1)
+    return v
+
+
 def parse_block(d, blk):
     """(meshes, ground) of the level block at offset blk: one Mesh per placement, then the terrain Mesh.
     A zero offset means the part is absent."""
@@ -468,10 +538,13 @@ def parse_block(d, blk):
     meshes = []
     for mi, x, y, z in parse_placements(d, blk + 4 * pw):
         m = models[mi & 0xFFFF]
-        frames = m['verts'] + np.array([x, y, z], np.int32)
+        frames = turn_verts(m['verts'], placement_quarter(mi, kind_name(m['kind']))) + np.array([x, y, z], np.int32)
         meshes.append(Mesh(verts=frames[0], faces=m['faces'], model=mi & 0xFFFF, kind=kind_name(m['kind']),
                            pos=(x, y, z), frames=frames if len(frames) > 1 else None))
-    ground = parse_ground(d, blk + 4 * hm) if hm else None
+    # GAME DATA (s8, entry 288 Stadium Attack): a level without a height map keeps a ONE-word ground slot (u16 w, u16 h
+    # only) and the bundle starts in the next word; a real ground needs its 2-word header first. Every floor there is
+    # a model, like the Time Station rooms.
+    ground = parse_ground(d, blk + 4 * hm) if hm and not (hm < bw < hm + 2) else None
     if ground is not None: meshes.append(terrain_mesh(ground))
     return meshes, ground
 
@@ -484,12 +557,104 @@ def read_level(disc, name):
     meshes, ground = parse_block(d, cfg['block'])
     vram = np.zeros((512, 1024), np.uint16)
     for e in cfg['tex']: tim_stream(disc.entry(e), vram)
+    ta = block_list(d, cfg['block'], 0x20)
+    for x, y, w, h, bx, by in (texanim_init_copies(d, ta) if ta is not None else []):
+        vram[by:by + h, bx:bx + w] = vram[y:y + h, x:x + w].copy()              # EXE 0x80069168: MoveImage at load
     keys = sorted({(f['tpage'], f['clut']) for m in meshes for f in m.faces if f['tex']})
     textures = {k: sample_page(vram, *k) for k in keys}
     start = struct.unpack_from('<3i', d, cfg['start'])
     objects, movers, texanims = parse_scenery(d, cfg['block'], meshes, ground)
-    return Level(name=name, meshes=meshes, textures=textures, objects=objects, movers=movers, texanims=texanims,
-                 ground=ground, start=start)
+    from builder.levels.chunks import frame_key
+    for ta in texanims:                       # flip frames in a neighbouring page (chunks.frame_key)
+        for _, (fu, _fv) in ta.params.get('frames', ()) if ta.kind == 'flip' else ():
+            k2 = frame_key(ta.key, fu)
+            if k2 not in textures: textures[k2] = sample_page(vram, *k2)
+    level = Level(name=name, meshes=meshes, textures=textures, objects=objects, movers=movers, texanims=texanims,
+                  ground=ground, start=start, spawn_yaw=cfg.get('spawn_yaw'))
+    if cfg.get('collision') == 'columns': read_columns(d, cfg, level)
+    if cfg.get('edges') == 'columns': level.clips = edge_walls(d, cfg['block'])
+    level.view_points = view_points(d, cfg['block'], level.start, ground)
+    return level
+
+
+VIEW_UP = 1500    # GUESS-safe: PSX units above a floor the camera may sit (MEASURED follow eye ~1220 above the target)
+CLIMB = 1024      # GUESS-safe: the most a player climbs from one cell to the next (Spike's ledge grab: 255, EXE)
+
+
+def view_points(d, blk, start, ground=None):
+    """(N, 3) points a player (and the camera) can be at, PSX: the floors reachable from the start, walking from cell
+    to cell (512 PSX, 4 neighbours) up at most CLIMB and down any amount; each reached floor gives its cell's 4
+    corners at the floor and VIEW_UP above. Floors = the collision column tops (GAME DATA, the dev level notes (private; players: README.md "Levels") "Collision
+    columns") and, with a height map (Fossil Field), the ground at each cell centre unless a column there rises more than
+    128 above it (the edge walls: GUESS that no one walks under them). Wall tops are never reached."""
+    from builder.levels import columns
+    W, H, grid, recs = columns.parse_columns(d, blk)
+    if start is None or (not recs and ground is None): return None
+    floors = {}                                        # (cx, cz) -> [height above y 0]
+    for r in recs: floors.setdefault((r['cx'], r['cz']), []).append(r['layer'] * 512 + r['top'])
+    if ground is not None:
+        for cx in range(W):
+            for cz in range(H):
+                x, z = cx * 512 - W * 256 + 256, cz * 512 - H * 256 + 256
+                h = -ground.height(x, z)
+                if not any(r['layer'] * 512 + r['top'] > h + 128 for r in recs     # a column standing above the
+                           if r['cx'] == cx and r['cz'] == cz):                      # ground covers it (walls)
+                    floors.setdefault((cx, cz), []).append(h)
+    sx, sy, sz = start[:3]
+    c0 = ((int(sx) + W * 256) >> 9, (int(sz) + H * 256) >> 9)
+    seen = {(c0, h) for h in floors.get(c0, []) if h <= -sy + CLIMB}
+    todo = list(seen)
+    while todo:
+        (cx, cz), h = todo.pop()
+        for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            c = (cx + dx, cz + dz)
+            for h2 in floors.get(c, []):
+                if (c, h2) not in seen and h2 <= h + CLIMB: seen.add((c, h2)); todo.append((c, h2))
+    pts = []
+    for (cx, cz), h in sorted(seen):
+        x, z = cx * 512 - W * 256 + 256, cz * 512 - H * 256 + 256
+        for dx in (-256, 256):
+            for dz in (-256, 256):
+                pts += [(x + dx, -h, z + dz), (x + dx, -h - VIEW_UP, z + dz)]
+    return np.array(pts, np.float64) if pts else None
+
+
+# s10 (helper/fossil-borders; the dev level notes (private; players: README.md "Levels") "Edge walls", research/NOTES.md "Fossil Field edges").
+# GAME DATA (entry 91): Fossil Field's layer-0 column records (71, all shape 0, top 5120, surface 0x8000) are the cells
+# of one closed ring round the playfield (cols 1 / 19, rows 0-1 / 17, col 18 rows 12-16): walls from y 0 up to
+# y -5120, above every terrain point (highest -2898). No other record of the level is in layer 0.
+# MEASURED (research copy, slot 9): Spike walking -x on the west hill stops at x -4032 (the col-1 wall face -4096 +
+# his 64 radius) and slides along it; on the terrain alone he would walk over the hill and off the grid at -5120.
+EDGE_LAYER = 0
+
+
+def edge_walls(d, blk):
+    """Prisms (columns.solids) of the level's edge walls: the column records in layer EDGE_LAYER."""
+    from builder.levels import columns
+    W, H, grid, recs = columns.parse_columns(d, blk)
+    return columns.solids(W, H, grid, recs, keep=lambda r: r['layer'] == EDGE_LAYER)
+
+
+def read_columns(d, cfg, level):
+    """Vanilla collision for a level whose floors are see-through models (Stadium Attack, docs/stadium.md
+    "Collision"): level.solids = the column prisms (builder/levels/columns.py, the EXE handlers run and matched) + the
+    solid static hit boxes (the race's dash-zone regions are not solid: race overlay 0x80093740 sets their +0x18 bit
+    0x8000); every scene object becomes non-solid (the columns ARE the game's floors and walls). Also level.volumes
+    (kind-9 water / lava / death volumes) and level.course (goal box + dash zones, GAME DATA)."""
+    from builder.levels import columns
+    blk = cfg['block']
+    W, H, grid, recs = columns.parse_columns(d, blk)
+    area = blk + 4 * words(d, blk + 0x10, 1)[0]
+    hits = parse_hit_objects(d, area + words(d, area + 8, 1)[0])
+    dash = tuple(cfg.get('dash', ()))
+    level.solids = columns.solids(W, H, grid, recs) + columns.hit_box_solids(hits, skip=dash)
+    level.columns = (W, H, grid, recs)
+    for o in level.objects: o.solid = False
+    level.volumes = [dict(volume_info(h), index=i) for i, h in enumerate(hits) if volume_info(h)]
+    course = dict(dash=[dict(index=i, pos=hits[i]['pos'], size=hits[i]['size']) for i in dash])
+    if cfg.get('goal') is not None:
+        course['goal'] = struct.unpack_from('<5h', d, cfg['goal'])        # x, y, z, half x, half z
+    level.course = course
 
 
 

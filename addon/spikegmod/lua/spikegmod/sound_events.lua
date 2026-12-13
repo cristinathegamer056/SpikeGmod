@@ -200,6 +200,11 @@ end
 
 -- Play `name`. o.ent = source entity (may be NULL), o.pos = source position, o.self2d = the local player's Spike.
 function M.Play(name, o)
+  -- [helper/jakegrunt] the emitter's own sound when it has one (Jake: double-jump grunt); every client runs this for
+  -- every player's anim events, so all hear it, 3-D at that player like Spike's line.
+  if SpikeGmod.CharacterOf and IsValid(o.ent) then
+    name = L.characterSound(name, SpikeGmod.CharacterOf(o.ent), M.data and M.data.sounds)
+  end
   local s = M.data and M.data.sounds and M.data.sounds[name]
   if not s then return end
   local lp = LocalPlayer()

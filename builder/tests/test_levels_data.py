@@ -87,6 +87,32 @@ class TestStub(unittest.TestCase):
         self.assertEqual(b['vcol'], [(1, 2, 3), (4, 5, 6), (1, 2, 3), (1, 2, 3)])
         self.assertEqual(g.height(-512, -256), -1536)
 
+    def test_stub_no_terrain(self):
+        """Stadium Attack (entry 288, GAME DATA s8): the ground slot is ONE word (u16 w, u16 h, the grid size) and the
+        bundle follows at once: no height map, every floor is a model. The reader must not read a ground there."""
+        from builder.levels.leveldata import parse_block
+        d, hdr = stub_level()
+        _, gw, bw, pw = struct.unpack_from('<4I', d, 0)
+        model_part = d[4 * bw:]                                            # bundle, model, placements
+        d2 = struct.pack('<4I', 3, 4, 5, 5 + (pw - bw)) + struct.pack('<HH', 40, 56) + model_part
+        meshes, g = parse_block(d2, 0)
+        self.assertIsNone(g)
+        self.assertEqual(len(meshes), 2)                                   # the 2 placements, no terrain
+        self.assertNotIn('terrain', [m.kind for m in meshes])
+
+
+@unittest.skipUnless(DISC, 'SPIKE_DISC not set')
+class TestStadiumBlock(unittest.TestCase):
+    def test_stadium_block_has_no_ground(self):
+        """GAME DATA (docs/stadium.md): entry 288 block 0x80C, 120 models, 137 placements, no height map."""
+        from builder.disc import open_disc
+        from builder.levels.leveldata import parse_block, words
+        with open_disc(DISC) as disc: d = disc.entry(288)
+        self.assertEqual(words(d, 0x4D0, 1)[0], 0x80C)
+        meshes, g = parse_block(d, 0x80C)
+        self.assertIsNone(g)
+        self.assertEqual(len(meshes), 137)
+
 
 @unittest.skipUnless(DISC, 'SPIKE_DISC not set')
 class TestFossilField(unittest.TestCase):

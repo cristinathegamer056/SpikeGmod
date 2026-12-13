@@ -113,10 +113,13 @@ function T.jake_hand_shadow_and_hit_body_like_spike()
   end)
 end
 
--- Voice: Jake has no voice of his own on the disc; the user chose Spike's voice. Sound names are per sequence /
--- event, not per model, so Jake plays exactly Spike's (no jake_* sound is generated).
-function T.jake_uses_spikes_voice()
-  local src = io.open("addon/spikegmod/lua/spikegmod/sound_events.lua"):read("*a")
-  eq(src:find("jake", 1, true), nil, "no per-character voice switch: Spike's voice for Jake")
+-- Voice: Jake uses Spike's voice lines, except his own jump grunt on the double jump ([helper/jakegrunt], user
+-- 2026-12-13; test_sound_events.lua / test_sound_logic.lua). The ONLY per-character swap is that one.
+function T.jake_uses_spikes_voice_except_the_double_jump_grunt()
+  local L = dofile("addon/spikegmod/lua/spikegmod/core/sound_logic.lua")
+  local n = 0
+  for k, v in pairs(L.CHARACTER_SOUNDS.jake) do n = n + 1; eq(k, "spike_voice_double_jump"); eq(v, "jake_voice_jump") end
+  eq(n, 1, "one swap")
+  eq(L.CHARACTER_SOUNDS.spike, nil, "Spike unchanged")
 end
 return T

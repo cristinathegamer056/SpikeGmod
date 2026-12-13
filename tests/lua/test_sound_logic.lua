@@ -212,4 +212,16 @@ function T.soft_landing_below_the_vanilla_fall_speed()
   assert(L.landSound(241) == "spike_land" and L.landSound(nil) == "spike_land")
 end
 
+-- [helper/jakegrunt] per-character swap: Jake's grunt only on the double jump; fallback when not built
+function T.jake_double_jump_voice_swap()
+  local built = {spike_voice_double_jump = {}, jake_voice_jump = {}}
+  assert(L.characterSound("spike_voice_double_jump", "jake", built) == "jake_voice_jump")
+  assert(L.characterSound("spike_voice_double_jump", "spike", built) == "spike_voice_double_jump")
+  assert(L.characterSound("spike_voice_double_jump", nil, built) == "spike_voice_double_jump")
+  assert(L.characterSound("spike_jump", "jake", built) == "spike_jump")             -- single jump unchanged
+  assert(L.characterSound("spike_voice_swing", "jake", built) == "spike_voice_swing") -- other voice lines unchanged
+  assert(L.characterSound("spike_voice_double_jump", "jake", {spike_voice_double_jump = {}}) == "spike_voice_double_jump")
+  assert(L.characterSound("spike_voice_double_jump", "jake", nil) == "spike_voice_double_jump")
+end
+
 return T

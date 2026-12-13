@@ -113,6 +113,8 @@ hook.Add("CalcMainActivity", "spikegmod_calcmainactivity", function(ply, vel)
   else
     st.fidget = nil
   end
+  local vseq = SpikeGmod.Victory and SpikeGmod.Victory.Seq and SpikeGmod.Victory.Seq(ply)   -- [helper/victory-warp]
+  if vseq and ply:LookupSequence(vseq) < 0 then vseq = nil end
   local name, rate = SpikeGmod.AnimState.pick({
     speed = speed, onGround = onGround, jumpTime = st.jumpTime, stillTime = st.stillTime, fidget = st.fidget,
     swing = swing, swingTime = swingTime, waterLevel = ply:WaterLevel(), swingSeq = swingSeq,
@@ -124,6 +126,7 @@ hook.Add("CalcMainActivity", "spikegmod_calcmainactivity", function(ply, vel)
     gait = mvst and mvst.anim, gaitRate = mvst and SpikeGmod.MoveCore.gaitRate(mvst.anim, mvst.m), gaitM = mvst and mvst.m,
     hold = IsValid(ply:GetActiveWeapon()) and SpikeGmod.AnimState.holdsGadget(ply:GetActiveWeapon():GetClass()),   -- helper/punch; helper/gadgetfix: radar + RC car too
     victory = SpikeGmod.Victory ~= nil and SpikeGmod.Victory.AnimActive(ply) and ply:LookupSequence("victory") >= 0,   -- [helper/victory]
+    victorySeq = vseq,   -- [helper/victory-warp] the exit jump after the pose
   }, SpikeGmod.AnimPick.pick)
   ply.SpikeRate = rate
   local seq = ply:LookupSequence(name)

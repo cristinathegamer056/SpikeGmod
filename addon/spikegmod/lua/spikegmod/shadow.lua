@@ -14,7 +14,7 @@ M.CVAR = "spike_vanilla_shadow"
 M.LEVEL_CVAR = "spike_level_shadow"
 -- OUR level maps only (the names builder/levels/export.py NAMES writes; builder/tests/test_levels_build.py keeps the
 -- lists equal): a third-party map that happens to start with ae_ keeps Garry's Mod's normal shadow behaviour.
-M.LEVEL_MAPS = {ae_fossil_field = true, ae_time_station = true}
+M.LEVEL_MAPS = {ae_fossil_field = true, ae_time_station = true, ae_stadium_attack = true}
 
 if CreateConVar then
   CreateConVar(M.CVAR, "0", bit.bor(FCVAR_ARCHIVE, FCVAR_REPLICATED, FCVAR_NOTIFY),
@@ -117,6 +117,8 @@ function M.Drawn(ent, lp)
     if not ent:Alive() then return false end                       -- the corpse is his body (death.lua)
     local SF = SpikeGmod and SpikeGmod.SpawnFx                    -- [helper/spawnfx] not drawn in the warp's first
     if SF and SF.Hidden and SF.Hidden(ent) then return false end   -- 22 ticks (EXE 0x80068A14)
+    local VI = SpikeGmod and SpikeGmod.Victory                    -- [helper/victory-warp] hidden after the warp-out
+    if VI and VI.Hidden and VI.Hidden(ent) then return false end
     if ent == lp and not ent:ShouldDrawLocalPlayer() then return false end   -- vanilla: none in the look views
   end
   return true

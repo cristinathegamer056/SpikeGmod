@@ -159,13 +159,32 @@ SOUNDS = [
     ('swim_fast_b',         'waternet', 'fast_b',        63, 'CHAN_BODY',   'EXE 0x80068C24: swim loop 0x3F, script key 2 of 2 (SPLIT)'),
     ('spike_air_warn',      'spike',   'air_warn',       35, 'CHAN_STATIC', 'EXE 0x80061450..0x800614C4: air below 300 every 25 ticks, below 150 every 10'),
     # [helper/sounds2] (end)
+    # [helper/stadium-spikes] Stadium Attack's swinging spike balls (docs/stadium.md "Spike balls"): the race overlay's
+    # handler 0x8013D8BC plays SE 0x81 at the ball's post every 23 ticks while Spike is within 0x400 PSX of it.
+    ('stadium_spikeball',   'level',   'spikeball',     129, 'CHAN_STATIC', 'EXE overlay 0x8013D8BC: 0x80055404(obj, 0x81) every 23 ticks (+0xC9)'),
+    # [helper/stadium-fireballs] Stadium Attack's lava fireballs (docs/stadium.md "Lava fireballs"): at every relaunch the
+    # overlay plays SE 0x94 then 0x43, 3-D at the ball, when Spike is within 0xA00 PSX of it (0x8013DAA0).
+    ('stadium_fireball',    'level',   'fireball',      148, 'CHAN_STATIC', 'EXE overlay 0x8013DD98: 0x8013DAA0(obj, 0x94) at a relaunch'),
+    ('stadium_fireball_2',  'level',   'fireball_2',     67, 'CHAN_STATIC', 'EXE overlay 0x8013DDA4: 0x8013DAA0(obj, 0x43) at a relaunch (id shared with spike_hurt)'),
 ]
-SHARED_IDS = {82, 95, 79, 121, 22, 115, 63, 114, 15, 3}   # ids with two names (3: sling_ammo = ui_select, helper/uisounds;
+SHARED_IDS = {82, 95, 79, 121, 22, 115, 63, 114, 15, 3, 67}   # ids with two names (3: sling_ammo = ui_select, helper/uisounds;
                             # 15: spike_skid = dispenser_hit, helper/dispenser;
                             # 114: the RC car / monkey splash, helper/monkeyswim;
                             # 82: monkey voice by type, and the 2D voice at the catch EXE 0x8004BCA4;
                             # 95 / 79: Spike's knock / the monkey blaster and the slingback pellet ends;
-                            # 121: the explosive pellet and the RC car's poof; 22: the RC car's rev + motor, helper/rccar)
+                            # 121: the explosive pellet and the RC car's poof; 22: the RC car's rev + motor, helper/rccar;
+                            # 67: Spike's hurt landing and the Stadium fireball relaunch, helper/stadium-fireballs)
+# [helper/jakegrunt] Sounds from a LEVEL SE bank (not the common bank): the row of SOUNDS plus the DAT entry of the
+# level bundle and the id table's bank key (EXE 0x800B2D08: key 2 = the level bank slot, ids 172-197 = level g0 i0-25).
+# Not in BY_ID: no anim event names them; the Lua picks them by name (core/sound_logic.lua CHARACTER_SOUNDS).
+LEVEL_SOUNDS = [
+    # Jake's jump grunt: SE 177 = (key 2, g0, i5); in both Jake races the play init loads DAT 27 into the level slot
+    # (EXE 0x8005C874..0x8005C8A8); 27 g0 i5 = one key (33, vel 100, program 0), 0.39 s. Vanilla CPU Jake: 177 + 17 at
+    # EVERY jump (MEASURED, docs/jake.md section 4). Player Jake: double jump only, in place of spike_voice_double_jump
+    # (user 2026-12-13, NOT VANILLA timing). User confirmed the clip by ear 2026-12-13.
+    ('jake_voice_jump',     'jake',    'voice_jump',    177, 'CHAN_VOICE',  'EXE id table 177 = (2, 0, 5) + DAT 27 SE bank g0 i5 (docs/jake.md section 4)', 27, 2),
+]
+
 BY_ID = {}
 for _row in SOUNDS: BY_ID.setdefault(_row[3], _row[0])   # anim events use the first name of an id
 
@@ -219,10 +238,11 @@ def split_events(events, how):
     return [e for e in events[:keys[1]] if e[1] != 'end'] + [(events[keys[1]][0], 'end', ())]
 # helper/rccar (end)
 
-def export_one(bank, ids, row, out_dir):
-    name, group, fname, sid, chan, label = row
+def export_one(bank, ids, row, out_dir, bank_key=0):
+    """bank_key: the id table's bank key the sound must have (0 = common bank; 2 = level bank, LEVEL_SOUNDS)."""
+    name, group, fname, sid, chan, label = row[:6]
     key, g, i = ids[sid]
-    if key != 0: raise ValueError('sound %d is not in the common bank' % sid)
+    if key != bank_key: raise ValueError('sound %d is in bank key %d, not %d' % (sid, key, bank_key))
     events = bank.events(g, i)
     if name in SPLIT: events = split_events(events, SPLIT[name])   # helper/rccar
     rel = '%s/%s/%s.wav' % (SOUND_DIR[len('sound/'):], group, fname)
@@ -343,6 +363,12 @@ def export_sounds(disc, base, warn=print):
         try:
             m = export_one(bank, ids, row, base); manifest.append(m)
             if m.get('clipped'): warn('sound %s clips (peak %.2f)' % (m['name'], m['peak']))
+        except Exception as e: warn('sound %s (id %d) skipped: %s: %s' % (row[0], row[3], type(e).__name__, e))
+    for row in LEVEL_SOUNDS:   # [helper/jakegrunt] level-bank sounds (one bank read per row; there is one row)
+        try:
+            _, se = S.level_banks(disc, row[6])
+            if se is None: raise ValueError('DAT %d has no SE bank' % row[6])
+            m = export_one(se, ids, row, base, bank_key=row[7]); m['bank'] = row[6]; manifest.append(m)
         except Exception as e: warn('sound %s (id %d) skipped: %s: %s' % (row[0], row[3], type(e).__name__, e))
     events = anim_events(disc.entry(8), warn)
     with open(os.path.join(base, *SOUND_DIR.split('/'), 'manifest.json'), 'w', encoding='utf-8') as f:

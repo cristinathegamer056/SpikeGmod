@@ -15,7 +15,15 @@
 --   tick 23: "stage_clear" command 22 3 (0x8004BA88): effect list 0x119 at Spike (0x800B4D88 = his pos, y - 128 PSX:
 --            gold, blue and pink sparks and puffs) and SetRumble(1, 180, 9).
 --   tick 20 + 83 = 103: request 0x14 (0x80095588 via the 0x800954C4 states 0 -> 2 (80 down) -> 4): game event 11 (the
---            controls stay locked) and SetAnim(0) idle. The level then ends (another scene; not decoded).
+--            controls stay locked), SetAnim(0) idle and Spike+0xE0 |= 0x20 (the exit flag; the request's per-tick
+--            handler 0x8005DC30 sets it again every tick).
+--   then the exit (helper/victory-warp; EXE 0x80061250 in the play handler, MEASURED in the research copy): with the
+--            flag set, anim 0 -> SetAnim(8) jump_start, vy = -60 PSX/tick, y - 1; anim 9 (jump) with |vy| < 38 ->
+--            vy - 20, SetAnim(53) double_jump_start (no button: the "double jump" of the warp); anim 54 (double_jump)
+--            -> game event 13 = the exit warp (mode 13, core/spawn_fx.lua newExit): frozen in the air, stretched for
+--            8 ticks, then hidden; rings, sphere, sparks and sounds 12 / 10.
+--   the level ends when the CD-XA jingle has stopped (0x8005DC30: 0x800E3890 == 0 -> 0x800955C8 -> request 8, the
+--            next scene; GUESS that 0x800E3890 is the XA state: it is written by the XA player 0x80011F6C..0x80012858).
 -- The race uses the same request 0x12 (race overlay -> 0x8005D100(0x12)), so the race win is the same sequence.
 -- Jake (the race rival): no win animation found (his 14 own anims are cutscene acting, docs/jake.md; the race overlay
 -- only sends his object hit bodies of kind 0xE / 0xF, 0x8013D290). Jake players use this pose (Spike's anims play on
@@ -30,7 +38,21 @@ M.ANIM_AT = 20               -- EXE camera script "last_monkey_get" (0x80102998)
 M.SPARKLE_AT = 23            -- EXE camera script "stage_clear" (0x801028D4): 16 (no wait), 18 3 -90 (3 ticks), then 22 3
 M.IDLE_AT = M.ANIM_AT + 83   -- EXE 0x8009546C / 0x800954C4: state 0 (1 tick), 2 (80 -> -1: 81 ticks), 4 (request 0x14)
                              -- GUESS +-1: the order of the controller tick and the camera script inside a frame
-M.LENGTH = M.IDLE_AT         -- CHOICE: control comes back at the idle (vanilla never gives it back: the level ends)
+-- The exit, in ticks after IDLE_AT (MEASURED: research copy, slot 9, the 0x20 flag written every tick, 3 runs; the
+-- first jump tick is the one after the flag: GUESS +-1 against the real request 0x14, which sets anim 0 itself).
+-- anim 0 at r 0 (request 0x14), 8 jump_start at 1-2, 9 jump at 3-5, 53 double_jump_start at 6-13 (the first tick with
+-- |vy| < 38), 54 double_jump from 14 (mode 13 then stops the anims): M.exitPath below gives these.
+M.EXIT_VY = -60              -- EXE 0x80061294: +0x34 = -0x3C (PSX / tick, y down)
+M.EXIT_LIFT = 1              -- EXE 0x8006129C: y - 1 on the jump tick
+M.EXIT_DJ = 38               -- EXE 0x800612C4: |vy| < 0x26 in anim 9
+M.EXIT_DJ_VY = -20           -- EXE 0x800612CC: vy - 0x14
+M.GRAVITY = 173 * 128        -- EXE 0x8006163C: + (0x800EC014 << 7) per tick, 1/4096 PSX (core/movement.lua GRAVT)
+M.EXIT_RISE = 446            -- MEASURED: y -1536 -> -1982 (3 runs); M.exitPath gives the same
+M.WARP_AT = M.IDLE_AT + 15   -- MEASURED: event 13 on the tick after anim 54 starts (the flag code runs before the rows)
+M.FX_AT = M.WARP_AT + 1      -- MEASURED: the mode-13 counter t = 0 on the next tick (EXE 0x80068B1C: effect, then +1)
+M.HIDE_AT = M.FX_AT + 8      -- EXE 0x80068A14: drawn only while t < 8
+M.LENGTH = M.FX_AT + 16      -- EXE 0x80068B48: the exit effect runs 16 ticks; results wait this long (CHOICE)
+M.GONE_SEQ = "double_jump"   -- the last anim (nobody sees it: hidden)
 M.BLUR_TICKS = 24            -- EXE 0x8004BC30: 0x800AF130 = 0x18, one frame less per drawn frame
 M.BLUR_ALPHA = 0.5           -- EXE 0x8004CFD4: tpage semi-transparency mode 0 = B / 2 + F / 2
 M.CENTRE_UP = 128            -- EXE 0x80069C54: the effect centre 0x800B4D88 = Spike's pos, y - 0x80 (32 GMod units)
@@ -48,22 +70,86 @@ function M.tick(t0, now)
   return math.floor((now - t0) / M.TICK + 1e-6)
 end
 
--- What the victory does at tick k: nil = over (or none). Fields:
+-- The exit jump, vanilla (EXE + MEASURED): rise[r] = PSX units above the start after exit tick r (r = 0 .. 14) and
+-- anim[r] = the sequence. The tick order: the flag code (0x80061250) runs before the gravity (0x8006163C) and the
+-- move, which takes the velocity's whole units (MEASURED: the reads -54 -49 -43 -38 -32 | -47 -42 -36 -31 -25 -20
+-- -15 -9 -4 = the moves, + 1 on the jump tick = 446).
+local function trunc(x) if x < 0 then return -math.floor(-x) end return math.floor(x) end
+function M.exitPath()
+  local rise, anims = {[0] = 0}, {[0] = "idle"}
+  local v, y, anim, t = 0, 0, "idle", 0
+  for r = 1, M.WARP_AT - M.IDLE_AT - 1 do
+    if anim == "idle" then
+      anim, t, v = "jump_start", 0, M.EXIT_VY * 4096
+      y = y + M.EXIT_LIFT
+    elseif anim == "jump" and math.abs(trunc(v / 4096)) < M.EXIT_DJ then
+      anim, t, v = "double_jump_start", 0, v + M.EXIT_DJ_VY * 4096
+    end
+    anims[r] = anim
+    v = v + M.GRAVITY
+    y = y - trunc(v / 4096)
+    rise[r] = y
+    -- the rows after the move: 8 -> 9 after 2 ticks, 53 -> 54 after 8 (MEASURED lengths)
+    t = t + 1
+    if anim == "jump_start" and t >= 2 then anim, t = "jump", 0
+    elseif anim == "double_jump_start" and t >= 8 then anim, t = "double_jump", 0 end
+  end
+  return rise, anims
+end
+local RISE, ANIMS = M.exitPath()
+M.RISE_TABLE, M.ANIM_TABLE = RISE, ANIMS
+local TOP = RISE[M.WARP_AT - M.IDLE_AT - 1]
+
+-- PSX units above the start at (fractional) victory tick kf: 0 before the exit, TOP from the warp on. Linear between
+-- ticks (CHOICE: GMod draws and moves at more than 30 Hz).
+function M.riseAt(kf)
+  if kf == nil then return 0 end
+  local r = kf - M.IDLE_AT
+  if r <= 0 then return 0 end
+  local last = M.WARP_AT - M.IDLE_AT - 1
+  if r >= last then return TOP end
+  local i = math.floor(r)
+  local a, b = RISE[i] or 0, RISE[i + 1] or TOP
+  return a + (b - a) * (r - i)
+end
+
+-- What the victory does at tick k: nil = none. Fields:
 --   anim    true while the victory pose plays (ANIM_AT .. IDLE_AT - 1)
---   locked  true while the controls are held (ANIM_AT .. LENGTH - 1; vanilla event 9 -> mode 9)
+--   seq     the sequence to play from IDLE_AT on (idle, the exit jump, double_jump while warping and gone)
+--   locked  true from ANIM_AT on (vanilla mode 9 / event 11 / mode 13 never give control back)
+--   hold    true from IDLE_AT on: the position is the exit path (riseAt), not the player's move
+--   warp    the exit counter t (0 = FX_AT) from WARP_AT on (-1 on WARP_AT itself)
+--   draw    nil (normal), {sxz, sy} (stretched) or {hidden = true} (core/spawn_fx.lua exitDraw)
+--   hidden  true from HIDE_AT on
+--   gone    true from LENGTH on: the warp-out is over, he stays hidden until the gamemode clears him
 --   blur    0..1 strength of the screen afterimage (24 ticks from 0), nil after
 --   jingle  true on the tick the jingle starts
 function M.at(k)
-  if k == nil or k < 0 or k >= M.LENGTH then return nil end
+  if k == nil or k < 0 then return nil end
   local p = {}
   p.anim = k >= M.ANIM_AT and k < M.IDLE_AT
-  p.locked = k >= M.ANIM_AT and k < M.LENGTH
+  p.locked = k >= M.ANIM_AT
+  p.hold = k >= M.IDLE_AT
+  if p.hold then p.seq = ANIMS[k - M.IDLE_AT] or M.GONE_SEQ end
+  if k >= M.WARP_AT then
+    p.warp = k - M.FX_AT
+    local S = (SpikeGmod and SpikeGmod.SpawnFxCore) or require("spikegmod/core/spawn_fx")
+    p.draw = S.exitDraw(p.warp)
+  end
+  p.hidden = k >= M.HIDE_AT
+  p.gone = k >= M.LENGTH
   if k < M.BLUR_TICKS then p.blur = (M.BLUR_TICKS - k) / M.BLUR_TICKS end
   p.jingle = k == M.ANIM_AT
   return p
 end
 
 function M.soundsAt(k) return M.SOUNDS[k] end
+
+-- Sounds of the exit warp by its counter t (core/spawn_fx.lua EXIT_SOUNDS: 12 at t = 1, 10 at t = 7).
+function M.exitSoundsAt(t)
+  local S = (SpikeGmod and SpikeGmod.SpawnFxCore) or require("spikegmod/core/spawn_fx")
+  return S.exitSoundsAt(t)
+end
 
 -- The sparkle effect: a CatchFx state whose timeline adds list 0x119 at SPARKLE_AT (tick 0 = the victory start, so
 -- the effect object and the sequence share one clock). Step with M.step (one call per 30 Hz tick).

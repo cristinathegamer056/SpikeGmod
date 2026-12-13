@@ -64,7 +64,8 @@ local function describe(ent)
     spawnProtectedUntil = ent.SpikeProtectedUntil,
     stunned = ent.SpikeStunned == true,
     stunImmuneUntil = ent.SpikeStunImmuneUntil,
-    alive = (not isPly) or ent:Alive(),
+    -- [helper/victory-warp] a winner hidden after the warp-out cannot be hit
+    alive = (not isPly) or (ent:Alive() and not (SpikeGmod.Victory and SpikeGmod.Victory.Hidden(ent))),
   }
 end
 

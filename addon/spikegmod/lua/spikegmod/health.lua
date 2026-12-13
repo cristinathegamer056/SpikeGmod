@@ -66,6 +66,7 @@ if SERVER then
 
   hook.Add("EntityTakeDamage", "spikegmod_health", function(ent, dmg)
     if not M.Managed(ent) or not ent:Alive() then return end
+    if SpikeGmod.Victory and SpikeGmod.Victory.Hidden(ent) then return true end   -- [helper/victory-warp] warped out
     if ent.HasGodMode and ent:HasGodMode() then return end
     if dmg:GetDamage() <= 0 then return end          -- e.g. a landing GetFallDamage turned into 0: no hit
     local st = sync(ent)

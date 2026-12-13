@@ -128,6 +128,81 @@ def role(o):
     return 'world'
 
 
+def sky_hidden(P, eye_ys):
+    """True when vanilla never draws this sky face. The level drawers split a quad into (v0 v1 v2) and (v3 v1 v2),
+    NCLIP each and skip the face when both are back-facing (EXE: 0x800191D8, state 3 at 0x8001948C -> 0x800197B8).
+    A sky model is drawn round the camera (kinds 4 / 5, EXE 0x80017094: x / z of the eye = the placement's; kind 4
+    keeps world y), so the eye is (0, y, 0) in model space; the test is linear in y, so a face back-facing from every
+    y in eye_ys (the level's lowest / highest points and 0) is hidden from every eye. Stadium Attack model 110 (a
+    grey additive quad, b2 0x0C = abr 1) is such a face: MEASURED absent in the research copy (s10, camera turned to
+    +z), while GMod drew it ($nocull) as the grey noise panel."""
+    P = np.asarray(P, np.float64)                      # the face's corners, model space
+    tris = [((0, 1, 2), 1)] + ([((3, 1, 2), -1)] if len(P) == 4 else [])
+    for y in eye_ys:
+        eye = np.array([0.0, y, 0.0])
+        for (a, b, c), s in tris:
+            if s * np.dot(np.cross(P[b] - P[a], P[c] - P[a]), P[a] - eye) > 0: return False
+    return True
+
+
+def level_eye_ys(level):
+    """(lowest y, highest y, 0) of the level's own geometry (terrain + non-sky placements), PSX units."""
+    ys = [0.0]
+    for m in level.meshes:
+        v = np.asarray(m.verts)
+        if m.kind == 'terrain' and len(v): ys += [float(v[:, 1].min()), float(v[:, 1].max())]
+    for o in level.objects:
+        if o.model.kind != 'sky' and len(o.model.verts):
+            v = np.asarray(o.model.verts)[:, 1] + o.pos[1]; ys += [float(v.min()), float(v.max())]
+    return (min(ys), max(ys), 0.0)
+
+
+def back_from_all(P, eyes):
+    """True when the face P (corners, PSX) is back-facing from every point of eyes (N, 3) by the drawers' NCLIP rule
+    (both halves of a quad, as sky_hidden)."""
+    P = np.asarray(P, np.float64)
+    tris = [((0, 1, 2), 1)] + ([((3, 1, 2), -1)] if len(P) == 4 else [])
+    for (a, b, c), s in tris:
+        if (s * ((P[a] - eyes) @ np.cross(P[b] - P[a], P[c] - P[a])) > 0).any(): return False
+    return True
+
+
+TURN_STEPS = 24   # a y-turning mover is checked at this many angles (CHOICE)
+
+
+def never_seen(level, o):
+    """Indices of o's faces vanilla never draws for a player in the level: back-facing (every level face drawer
+    NCLIPs and skips back faces, EXE 0x8001A414's 8 handlers) from every level.view_points point, at every angle of a
+    y-turning mover. Other movers keep every face.
+    s10: Fossil Field's turning ring (model 8) has 5 see-through blue panels facing the level's outside: GMod drew
+    their backs ($nocull) as blue blocks in the sky (user screenshots ae_fossil_field0000/0001)."""
+    eyes = getattr(level, 'view_points', None)
+    k = o.model.kind
+    # CHOICE (s10): only turning backdrops (kind 'ring') for now. The same test would also drop Stadium faces
+    # (placements 120/121 model 112 faces 7 13 15, 125 model 114 and 130 model 117 faces 8 9): not checked in vanilla.
+    if eyes is None or o.solid or k != 'ring': return set()   # solid: the faces are its collision too
+    V = np.asarray(o.model.verts, np.float64)
+    pos = np.asarray(o.pos, np.float64)
+    if o.mover is None: angles = [0.0]
+    else:
+        mv = level.movers[o.mover]
+        if mv.kind != 'rotate' or mv.params.get('axis') != 'y': return set()
+        angles = [2 * math.pi * i / TURN_STEPS for i in range(TURN_STEPS)]
+        # A y-turning backdrop that rings the level (Fossil Field model 8, inner radius 6877): players stay inside
+        # it, so only the view points inside its inner circle count (the floor walk leaks over the rim walls to the
+        # level's corners, radius 7240, where the panels' fronts would show).
+        r_in = float(np.min(np.hypot(V[:, 0], V[:, 2])))
+        inside = np.hypot(eyes[:, 0] - pos[0], eyes[:, 2] - pos[2]) < r_in
+        if inside.mean() > 0.5: eyes = eyes[inside]
+    out = set(range(len(o.model.faces)))
+    for a in angles:
+        c, sn = math.cos(a), math.sin(a)
+        W = V @ np.array([[c, 0, sn], [0, 1, 0], [-sn, 0, c]]).T + pos
+        out = {i for i in out if back_from_all(W[list(o.model.faces[i]['idx'])], eyes)}
+        if not out: break
+    return out
+
+
 def is_ground_patch(o, ground):
     if o.solid or o.model.kind != 'static' or ground is None: return False
     w = o.model.verts + np.asarray(o.pos)
@@ -381,6 +456,15 @@ def layout(faces, name, reg):
     return out, specs
 
 
+def frame_key(key, fu):
+    """Texture key holding a flip frame at page u `fu`: a frame left / right of the page (u < 0 or >= 256: Stadium
+    Attack's water, GAME DATA) lies in the neighbouring texture page (4-bit page = 64 VRAM halfwords = 256 texels;
+    leveldata.read_level samples those pages too)."""
+    tp, clut = key
+    off = fu // 256
+    return key if off == 0 else ((tp & ~15) | ((tp + off) & 15), clut)
+
+
 def render_spec(spec, textures):
     """The RGBA image of a material spec."""
     k = spec['kind']
@@ -389,7 +473,7 @@ def render_spec(spec, textures):
         u0, v0, w, h = spec['rect']; W, H = spec['size']
         img = np.zeros((H, W, 4), np.uint8)
         for k, (fu, fv) in enumerate(spec.get('frames') or [(u0, v0)]):
-            img[k * h:(k + 1) * h, :w] = textures[spec['key']][fv:fv + h, fu:fu + w]
+            img[k * h:(k + 1) * h, :w] = textures[frame_key(spec['key'], fu)][fv:fv + h, fu % 256:fu % 256 + w]
     elif k == 'swatch':
         img = np.zeros((256, 256, 4), np.uint8)
         for i, c in enumerate(spec['cells']): img[(i // 16) * 16:(i // 16) * 16 + 16, (i % 16) * 16:(i % 16) * 16 + 16] = (*c, 255)
@@ -551,13 +635,21 @@ def export_chunks(level, out_dir, tex_style='vanilla', shading=None):
     for m in level.meshes:
         if m.kind == 'terrain': world += make_faces(m.verts, m.faces, anims, terrain=True, solid=True, rects=rects)
     for n, o in enumerate(level.objects):
+        hidden = never_seen(level, o)
+        seen = [f for i, f in enumerate(o.model.faces) if i not in hidden]
         if role(o) == 'world':
             v = o.model.verts + np.asarray(o.pos)
             if GROUND_PATCH_SOLID and is_ground_patch(o, level.ground):
-                world += make_faces(v, o.model.faces, anims, terrain=True, solid=True, rects=rects)
-            else: world += make_faces(v, o.model.faces, anims, solid=o.solid, rects=rects)
+                world += make_faces(v, seen, anims, terrain=True, solid=True, rects=rects)
+            elif seen: world += make_faces(v, seen, anims, solid=o.solid, rects=rects)
         else:
-            objs.append((n, o, make_faces(o.model.verts, o.model.faces, anims, solid=o.solid, rects=rects)))
+            fs = seen
+            if not fs: continue
+            if o.model.kind == 'sky':      # drop the faces vanilla's back-face test never draws (sky_hidden)
+                V, eys = np.asarray(o.model.verts), level_eye_ys(level)
+                fs = [f for f in fs if not sky_hidden(V[list(f['idx'])], eys)]
+                if not fs: continue
+            objs.append((n, o, make_faces(o.model.verts, fs, anims, solid=o.solid, rects=rects)))
     reg = Registry(level, shading); reg.prepare(world + [f for _, _, fs in objs for f in fs])
     squares = {}
     x0 = min((f.anchor[0] for f in world), default=0); z0 = min((f.anchor[1] for f in world), default=0)

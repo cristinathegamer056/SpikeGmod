@@ -23,6 +23,10 @@ VRAD_FLAGS = ['-novconfig', '-threads', '1']
 # Our own copy of the sky tool material, so vbsp knows the shell's faces are sky without reading GMod's packs.
 # PUBLIC INFO: the %compile* flags of Valve's tools/toolsskybox.vmt.
 SKYBOX_VMT = '"UnlitGeneric"\n{\n\t"$basetexture" "tools/toolsskybox"\n\t"%compilesky" 1\n\t"%compilenonsolid" 0\n}\n'
+NODRAW_VMT = '"LightmappedGeneric"\n{\n\t"$basetexture" "tools/toolsnodraw"\n\t"%compilenodraw" 1\n}\n'   # PUBLIC INFO
+# s10 (helper/fossil-borders): the clip tool material (vmf.CLIP_MATERIAL, the edge walls). PUBLIC INFO: vbsp's
+# %compileclip = CONTENTS_PLAYERCLIP | CONTENTS_MONSTERCLIP, a non-visible content (no faces are emitted).
+CLIP_VMT = '"LightmappedGeneric"\n{\n\t"$basetexture" "tools/toolsclip"\n\t"%compileclip" 1\n}\n'
 GAMEINFO = ('"GameInfo"\n{\n\tgame "spikegmod-levels"\n\tFileSystem\n\t{\n\t\tSteamAppId 4000\n\t\tSearchPaths\n\t\t{\n'
             '\t\t\tGame |gameinfo_path|.\n\t\t}\n\t}\n}\n')
 MOUNT_CFG = '"mountcfg"\n{\n\t"spikegmod_level"\t"%s"\n}\n'     # GMod's mount list format (garrysmod/cfg/mount.cfg)
@@ -82,6 +86,8 @@ def compile_map(vmf, tools, work, game_dir, timeout=1800):
     with open(os.path.join(cfg, 'cfg', 'mount.cfg'), 'w', newline='\n') as f:
         f.write(MOUNT_CFG % os.path.abspath(game_dir).replace('\\', '/'))
     with open(os.path.join(cfg, 'materials', 'tools', 'toolsskybox.vmt'), 'w', newline='\n') as f: f.write(SKYBOX_VMT)
+    with open(os.path.join(cfg, 'materials', 'tools', 'toolsnodraw.vmt'), 'w', newline='\n') as f: f.write(NODRAW_VMT)
+    with open(os.path.join(cfg, 'materials', 'tools', 'toolsclip.vmt'), 'w', newline='\n') as f: f.write(CLIP_VMT)
     target = os.path.join(work, name)
     for tool, flags in (('vbsp', VBSP_FLAGS), ('vvis', VVIS_FLAGS), ('vrad', VRAD_FLAGS)):
         rc, log = _run(tool, [tools[tool]] + flags + ['-game', cfg, target], tools['bin'], timeout)

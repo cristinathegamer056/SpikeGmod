@@ -46,13 +46,17 @@ function M.Pushable(ent)
   return phys:GetMass() <= cvPushMass:GetFloat()
 end
 
--- Ground gradient under Spike (vanilla +0x104 / +0x106 from the ground probe; row 0 everywhere: CHOICE).
+-- Ground gradient under Spike (vanilla +0x104 / +0x106 from the ground probe). Row = the vanilla surface row where an
+-- Ape Escape map says so (spikegmod/levels/hazards.lua: Stadium Attack's slides, rows 6 / 7, from the columns'
+-- surface words, GAME DATA), else 0 (CHOICE: GMod's own surfaces have no rows).
 function M.Ground(ply, pos)
   local tr = trHull(ply, pos + Vector(0, 0, 1), pos - Vector(0, 0, 4))
   if not tr.Hit or not tr.HitNormal then return nil end
   local n = tr.HitNormal
   local gx, gz = Core.gradient(n.x, n.y, n.z)
-  return {gx = gx, gz = gz, row = 0}
+  local HZ, data = SpikeGmod.Hazards, SpikeGmod.LevelData
+  local row = HZ and data and HZ.surfaceRow(data, {x = pos.x, y = pos.y, z = pos.z}, nil, ply:OBBMaxs().x) or 0
+  return {gx = gx, gz = gz, row = row}
 end
 
 -- What the hull touches in front (facing): a wall for cond 21 (and whether it is a pushable block), or a steep face

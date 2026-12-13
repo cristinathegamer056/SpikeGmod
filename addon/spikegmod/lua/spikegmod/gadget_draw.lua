@@ -227,6 +227,8 @@ local function warping(ply)
 end
 function M.HideGadget(ply)
   if warping(ply) then return true end
+  local VI = SpikeGmod.Victory                    -- [helper/victory-warp] the exit warp (mode 13) and after: Spike alone
+  if VI and VI.Warping and VI.Warping(ply) then return true end
   return SpikeGmod.WaterNetSwimming ~= nil and SpikeGmod.WaterNetSwimming(ply) == true
 end
 function M.DrawWaterNet(ply)

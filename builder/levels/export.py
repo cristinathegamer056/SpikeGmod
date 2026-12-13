@@ -14,11 +14,12 @@ maps are never offered for download by the addon (builder/tests/test_levels_guar
 import math, os, shutil, tempfile, time
 
 from builder.disc import open_disc
-from builder.levels import chunks, mapcompile, vmf
+from builder.levels import actors, chunks, mapcompile, vmf
 from builder.levels.leveldata import read_level
 
 NAMES = ('ae_fossil_field',)                     # released levels (the dev level notes (private; players: README.md "Levels"); training courses: out, user)
-WIP_NAMES = ('ae_time_station',)                 # user 2026-12-11: not ready (green-room gaps, step); --dev builds only
+WIP_NAMES = ('ae_time_station',                 # user 2026-12-11: not ready (green-room gaps, step); --dev builds only
+             'ae_stadium_attack')               # s8 helper/stadium-map: first build, not seen in game yet; --dev only
 DATA_DIR = 'lua/spikegmod/levels/data'           # gitignored; read by lua/autorun/spikegmod_levels.lua
 
 
@@ -71,19 +72,124 @@ def level_data(level, jobs):
                                      start_tick=p['start_tick'], h=h, tex_h=chunks.pow2(h * len(ticks))))
             else:
                 raise ValueError('texture animation kind %r has no Lua side' % ta.kind)
-    return dict(movers=movers, texanims=texanims)
+    out = dict(movers=movers, texanims=texanims)
+    out.update(level_extras(level))
+    return out
 
 
-def write_level_data(path, level, jobs):
-    """Write lua/spikegmod/levels/data/<map>.lua (Lua 5.1, deterministic text). Returns the data dict."""
+def _g(x, y, z):
+    """PSX point -> GMod dict (chunks.gm: x, z, -y, all x 0.25)."""
+    return dict(x=x / 4, y=z / 4, z=-y / 4)
+
+
+def level_extras(level):
+    """s8 (helper/stadium-map): the hazards, slide surfaces and vanilla race course of a level with column
+    collision (Stadium Attack; docs/stadium.md "In GMod"). GMod units. Empty for the other levels.
+      volumes  = [{kind = 'lava' | 'kill', mins, maxs, top (lava: the floor volume's top z), surface, sound}]:
+                 kind-9 hit objects (volume_info). Lava (class 4, surface 5 = row 2 + hurt bit): EXE 0x80062508
+                 Damage(1), anim 77 for 15 ticks, PlaySe 51 (sound name spike_hit_2), then vy -128 PSX/tick + anim
+                 43; death floor (class 5, surface 1 = row 0 + hurt bit): user 2026-12-13 = a normal GMod death.
+      surfaces = [{mins = {x, y}, maxs = {x, y}, a, bx, by, row, word}]: the column prisms whose surface word is a
+                 slide (rows 6 / 7, docs/stadium.md "Surfaces"); top z = a + bx * x + by * y; footprint = the box.
+      course   = {start = {x, y, z}, yaw, goal = {x, y, z, hx, hy}, dash = [{mins, maxs, axis = 'x'}]}: Spike's
+                 start, the overlay goal box (x / z only, EXE 0x8013D060: no height test; z = its y, for markers),
+                 the dash-zone regions (EXE region box 0x8009091C; boost along x, docs/RACE.md)."""
+    from builder.levels.leveldata import surface_effect, HURT_SOUND
+    ex = {}
+    vols = []
+    for v in level.volumes:
+        if v['what'] != 'floor' or not v['effect']: continue
+        (x0, yt, z0), (x1, yb, z1) = v['mins'], v['maxs']
+        d = dict(kind='lava' if v['effect'] == 'hurt' else 'kill', mins=_g(x0, yb, z0), maxs=_g(x1, yt, z1),
+                 top=-yt / 4, surface=v['surface'])
+        if v['effect'] == 'hurt':
+            d['sound'] = {51: 'spike_hit_2', 52: 'spike_hit_1', 53: 'spike_hit_3'}[HURT_SOUND[(v['surface'] >> 1) & 7]]
+        vols.append(d)
+    if vols: ex['volumes'] = vols
+    surfs = []
+    for sd in level.solids or ():
+        if surface_effect(sd['surface']) != 'slide': continue
+        xs = [x for x, _ in sd['poly']]; zs = [z for _, z in sd['poly']]
+        a, bx, bz = sd['top']
+        surfs.append(dict(mins=dict(x=min(xs) / 4, y=min(zs) / 4), maxs=dict(x=max(xs) / 4, y=max(zs) / 4),
+                          a=a / 4, bx=bx, by=bz, row=(sd['surface'] >> 1) & 7, word=sd['surface']))
+    if surfs: ex['surfaces'] = surfs
+    c = level.course
+    if c:
+        course = dict(start=_g(*level.start), yaw=level.spawn_yaw if level.spawn_yaw is not None else vmf.SPAWN_YAW)
+        if c.get('goal'):
+            gx, gy, gz, hx, hz = c['goal']
+            course['goal'] = dict(x=gx / 4, y=gz / 4, z=-gy / 4, hx=hx / 4, hy=hz / 4)
+        dash = []
+        for z in c.get('dash', ()):
+            (x, y, zz), (sx, sy, sz) = z['pos'], z['size']
+            dash.append(dict(mins=_g(x - sx, y, zz - sz), maxs=_g(x + sx, y - sy, zz + sz), axis='x'))
+        if dash: course['dash'] = dash
+        ex['course'] = course
+    return ex
+
+
+# Water material of the levels with water volumes (Stadium Attack): our own text, CHOICE look (vanilla draws its own
+# see-through water surface model, which stays; this only adds Source's water: refraction, fog, swimming). The
+# textures are GMod's stock HL2 water maps (sourceengine/hl2_textures_dir.vpk: nature/water_coast01_dudv / _normal).
+WATER_VMT = '''"Water"
+{
+	"%%compilewater" "1"
+	"%%tooltexture" "nature/water_coast01_normal"
+	"$abovewater" "%(above)s"
+%(bottom)s	"$forceexpensive" "1"
+	"$reflectentities" "0"
+	"$refracttexture" "_rt_WaterRefraction"
+	"$refractamount" "0.2"
+%(reflect)s	"$scale" "[1 1]"
+	"$bumpmap" "nature/water_coast01_dudv"
+	"$normalmap" "nature/water_coast01_normal"
+	"$surfaceprop" "water"
+	"$bumpframe" "0"
+	"$fogenable" "1"
+	"$fogcolor" "{40 110 170}"
+	"$fogstart" "%(fogstart)s"
+	"$fogend" "%(fogend)s"
+	"Proxies"
+	{
+		"WaterLOD"
+		{
+			"dummy" "0"
+		}
+	}
+}
+'''
+
+
+def write_water_materials(mat_dir, name):
+    """materials/ae/<map>/water.vmt + water_beneath.vmt (vmf.WATER_MATERIAL), written into the level's materials."""
+    os.makedirs(mat_dir, exist_ok=True)
+    top = WATER_VMT % dict(above=1, bottom='\t"$bottommaterial" "ae/%s/water_beneath"\n' % name,
+                           reflect='\t"$reflecttexture" "_rt_WaterReflection"\n\t"$reflectamount" "0.2"\n',
+                           fogstart=0, fogend=1500)
+    below = WATER_VMT % dict(above=0, bottom='', reflect='', fogstart=-256, fogend=2000)
+    for f, t in (('water.vmt', top), ('water_beneath.vmt', below)):
+        with open(os.path.join(mat_dir, f), 'w', newline='\n') as fh: fh.write(t)
+
+
+def write_level_data(path, level, jobs, spikeballs=None, fireballs=None):
+    """Write lua/spikegmod/levels/data/<map>.lua (Lua 5.1, deterministic text). Returns the data dict.
+    spikeballs: the .ZED spike balls (builder/levels/actors.py level_balls; lua/spikegmod/levels/spikeballs.lua).
+    fireballs: the .ZED lava fireballs (actors.level_fireballs; lua/spikegmod/levels/fireballs.lua)."""
     d = level_data(level, jobs)
+    if spikeballs: d['spikeballs'] = list(spikeballs)
+    if fireballs: d['fireballs'] = list(fireballs)
     L = ['-- Generated by the Spike builder from your own Ape Escape disc (builder/levels/export.py). Do not share.',
          '-- Map %s: moving scenery and texture animations (shape: lua/spikegmod/levels/movers.lua).' % level.name,
          'return {', '  movers = {']
     L += ['    %s,' % _lua(m) for m in d['movers']]
     L += ['  },', '  texanims = {']
     L += ['    %s,' % _lua(a) for a in d['texanims']]
-    L += ['  },', '}']
+    L += ['  },']
+    for k in ('volumes', 'surfaces', 'spikeballs', 'fireballs'):
+        if k in d: L += ['  %s = {' % k] + ['    %s,' % _lua(a) for a in d[k]] + ['  },']
+    if 'course' in d: L += ['  course = %s,' % _lua(d['course'])]
+    L += ['}']
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'w', encoding='utf-8', newline='\n') as f: f.write('\n'.join(L) + '\n')
     return d
@@ -99,15 +205,20 @@ def _build_level(disc_path, name, tools, studiomdl, tmp, tex_style, log):
     work = os.path.join(tmp, name)
     out = os.path.join(work, 'out')
     jobs = chunks.export_chunks(level, out, tex_style)
+    if any(v['what'] == 'water' for v in level.volumes):
+        write_water_materials(os.path.join(out, 'materials', 'ae', name), name)
     log('levels: %s: compiling %d models' % (name, len({j.model for j in jobs})))
     compiled = chunks.compile_chunks(jobs, studiomdl, os.path.join(work, 'mdl'))
     game = mapcompile.stage_content(out, compiled, os.path.join(work, 'game'))
+    with open_disc(disc_path) as disc:          # [helper/stadium-spikes] .ZED spike balls (Stadium Attack only)
+        balls = actors.export_balls(disc, name, game, studiomdl, os.path.join(work, 'actors'), tex_style)
+        fires = actors.export_fireballs(disc, name, game, studiomdl, os.path.join(work, 'actors'), tex_style)  # [helper/stadium-fireballs]
     v = os.path.join(work, 'vmf', name + '.vmf'); os.makedirs(os.path.dirname(v))
     vmf.write_vmf(v, name, jobs, level)
     log('levels: %s: compiling the map' % name)
     bsp = mapcompile.compile_map(v, tools, os.path.join(work, 'map'), game)
     data = os.path.join(work, 'data', name + '.lua')
-    write_level_data(data, level, jobs)
+    write_level_data(data, level, jobs, balls, fires)
     log('levels: %s: done in %.0f s' % (name, time.time() - t0))
     return game, bsp, data
 

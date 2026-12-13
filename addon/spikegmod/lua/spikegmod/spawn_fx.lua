@@ -13,6 +13,7 @@ local M = {Core = Core}
 M.NW = "SpikeWarpStart"          -- CurTime() when the warp started (0 = none)
 M.EFFECT = "spikegmod_spawn"
 M.TICK = 1 / 30
+M.READY = "spikegmod_spawnfx_ready"   -- client -> server once its game has loaded (InitPostEntity)
 
 local cvOn = CreateConVar and CreateConVar("spike_spawn_fx", "1",
   (FCVAR_ARCHIVE or 128) + (FCVAR_REPLICATED or 8192) + (FCVAR_NOTIFY or 256),
@@ -92,6 +93,21 @@ if SERVER then
     end
   end
 
+  -- The first spawn after joining happens while the player's own game is still on the loading screen: a warp then
+  -- plays unseen (user, s10: never saw it when a map loaded). So a human player's warp waits until his client says it
+  -- has loaded (M.READY); bots have no loading screen. Other players see him stand at the spawn point until then.
+  local function ready(ply) return ply.SpikeWarpReady == true or (ply.IsBot ~= nil and ply:IsBot()) end
+  function M.ClientReady(ply)
+    if not IsValid(ply) or ply.SpikeWarpReady then return end
+    ply.SpikeWarpReady = true
+    if ply.SpikeWarpWaiting then
+      ply.SpikeWarpWaiting = nil
+      if alive(ply) and SpikeGmod.CharacterOf(ply) then M.Start(ply) end
+    end
+  end
+  if util.AddNetworkString then util.AddNetworkString(M.READY) end
+  if net and net.Receive then net.Receive(M.READY, function(_, ply) M.ClientReady(ply) end) end
+
   hook.Add("PlayerSpawn", "spikegmod_spawnfx", function(ply)
     ply.SpikeWarpPending = true
     ply:SetNWFloat(M.NW, 0)
@@ -101,10 +117,12 @@ if SERVER then
       ply.SpikeWarpPending = nil
       local ch = SpikeGmod.CharacterOf(ply) or false
       ply.SpikeWarpChar = ch
-      if ch then M.Start(ply) end
+      if ch then
+        if ready(ply) then M.Start(ply) else ply.SpikeWarpWaiting = true end
+      end
     end)
   end)
-  hook.Add("PlayerDeath", "spikegmod_spawnfx", function(ply) ply:SetNWFloat(M.NW, 0) end)
+  hook.Add("PlayerDeath", "spikegmod_spawnfx", function(ply) ply:SetNWFloat(M.NW, 0); ply.SpikeWarpWaiting = nil end)
   hook.Add("Think", "spikegmod_spawnfx_model", function()
     for _, ply in ipairs(player.GetAll()) do M.ModelCheck(ply) end
   end)
@@ -112,6 +130,10 @@ if SERVER then
 end
 
 -- ============================================================================================ client
+hook.Add("InitPostEntity", "spikegmod_spawnfx_ready", function()   -- loaded: the server may warp us in now
+  if net and net.Start then net.Start(M.READY); net.SendToServer() end
+end)
+
 -- Spike hidden, then stretched (x / z 1 - t/8, height 1 + t/2, about his feet: GUESS, vanilla also shifts the model
 -- by 32 t PSX, not ported), per 30 Hz tick as vanilla.
 local function unscale(ply)

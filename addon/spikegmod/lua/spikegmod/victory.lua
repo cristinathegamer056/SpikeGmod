@@ -1,7 +1,11 @@
 -- [helper/victory] The stage-clear victory for gamemodes (shared): SpikeGmod.Victory.Play(players, opts) on the server.
 -- Vanilla sequence (core/victory.lua, docs/victory.md): the warp sounds 9 + 10 and a 24-frame screen afterimage at once;
 -- 20 ticks later the victory pose (anim 72), the controls held, the stage-clear jingle; at 23 the gold / blue / pink
--- sparkle (effect list 0x119) and a rumble; at 103 the idle and (CHOICE) the controls come back.
+-- sparkle (effect list 0x119) and a rumble; at 103 the idle, then (helper/victory-warp, vanilla) the exit: a jump, a
+-- double jump and the warp-out (mode 13): frozen in the air, stretched, hidden, rings / sparks / sounds 12 + 10.
+-- After it (USER CHOICE, 2026-12-13) the winner stays hidden, frozen, not solid and not hittable until the gamemode
+-- brings him back (a respawn: the next round's spawn warp-in), he dies or leaves. spike_victory brings him back
+-- after TEST_BACK seconds with the spawn warp-in.
 -- NOT VANILLA as used: vanilla plays it for the one Spike when a level's last monkey is caught or he wins a Jake race;
 -- here a gamemode names the winners (Spike Race: the first finisher; Monkey Hunt: the round's winners).
 --   * The winners' start time is networked (NW float SpikeVictoryStart): both realms hold the controls and pick the
@@ -23,14 +27,24 @@ local function t0(ply)
   if not IsValid(ply) or not ply.GetNWFloat then return 0 end
   return ply:GetNWFloat(M.NW, 0) or 0
 end
+M.TEST_BACK = 3                  -- CHOICE: spike_victory brings the player back 3 s after the warp-out is over
 function M.Tick(ply, now) return Core.tick(t0(ply), now or CurTime()) end
--- The phase at this moment (core/victory.lua M.at), nil when none / over / dead.
+-- The phase at this moment (core/victory.lua M.at), nil when none / dead.
 function M.Phase(ply, now)
   if not IsValid(ply) or (ply.Alive and not ply:Alive()) then return nil end
   return Core.at(M.Tick(ply, now))
 end
-function M.Locked(ply, now) local p = M.Phase(ply, now) return p ~= nil and p.locked == true end
-function M.AnimActive(ply, now) local p = M.Phase(ply, now) return p ~= nil and p.anim == true end
+local function flag(name) return function(ply, now) local p = M.Phase(ply, now) return p ~= nil and p[name] == true end end
+M.Locked = flag("locked")        -- no input (from the pose on; never given back: the gamemode respawns him)
+M.AnimActive = flag("anim")      -- the victory pose (anim 72)
+M.Holding = flag("hold")         -- the position is the exit path (from the idle at 103)
+M.Hidden = flag("hidden")        -- not drawn, not solid, not hittable (from HIDE_AT)
+M.Gone = flag("gone")            -- the warp-out is over (from LENGTH)
+-- The sequence from the idle on (idle, jump_start, jump, double_jump_start, double_jump), else nil.
+function M.Seq(ply, now) local p = M.Phase(ply, now) return p and p.seq or nil end
+-- From the warp on (mode 13): the gadget is not drawn (vanilla draws Spike alone, EXE 0x800689F0).
+function M.Warping(ply, now) local p = M.Phase(ply, now) return p ~= nil and p.warp ~= nil end
+function M.DrawState(ply, now) local p = M.Phase(ply, now) return p and p.draw or nil end
 
 -- movement.lua Move (both realms) while M.Locked: no stick, jump, crouch or gadget buttons, no horizontal speed (EXE
 -- event 9 zeroes the velocity; the vertical part stays: CHOICE, so a player who wins in the air lands).
@@ -46,8 +60,85 @@ function M.LockMove(mv)
   mv:SetVelocity(Vector(0, 0, v.z))
 end
 
+-- The highest the exit may lift him from base (GMod units): the vanilla rise, or less under a ceiling (CHOICE).
+local function maxRise(ply, base)
+  local want = Core.EXIT_RISE * Core.SCALE
+  if not (util and util.TraceHull and ply.GetHull) then return want end
+  local mins, maxs = ply:GetHull()
+  local tr = util.TraceHull({start = base, endpos = Vector(base.x, base.y, base.z + want), mins = mins, maxs = maxs,
+                             mask = MASK_PLAYERSOLID, filter = ply})
+  if tr.StartSolid or not tr.HitPos then return 0 end
+  return math.max(0, tr.HitPos.z - base.z)
+end
+
+-- movement.lua Move (both realms) while M.Holding: the move is done here (Move returns true: no engine move). The
+-- start point is where he stands at the idle (each realm takes it on its first held move; they agree: no input and
+-- no horizontal speed for 83 ticks). s = the vanilla movement state (spike_move 1) or nil.
+function M.HoldMove(ply, mv, s)
+  local start = t0(ply)
+  if ply.SpikeVictoryBaseT0 ~= start then
+    ply.SpikeVictoryBaseT0 = start
+    ply.SpikeVictoryBase = mv:GetOrigin()
+    ply.SpikeVictoryMax = maxRise(ply, ply.SpikeVictoryBase)
+  end
+  local kf = (CurTime() - start) / Core.TICK
+  local up = math.min(Core.riseAt(kf) * Core.SCALE, ply.SpikeVictoryMax or 0)
+  local b = ply.SpikeVictoryBase
+  mv:SetOrigin(Vector(b.x, b.y, b.z + up))
+  mv:SetVelocity(Vector(0, 0, 0))
+  mv:SetForwardSpeed(0); mv:SetSideSpeed(0); mv:SetUpSpeed(0)
+  mv:SetButtons(bit.band(mv:GetButtons(), bit.bnot(STRIP)))
+  if s then
+    s.vx, s.vz, s.vy = 0, 0, 0
+    s.fallCap, s.acc, s.djYaw, s.jumpPending = 0, 0, nil, false
+    s.jumpDown = true                     -- a held jump does not fire when he comes back
+  end
+  ply.SpikeMoveWant = nil
+  return true
+end
+
 if SERVER then
   util.AddNetworkString(M.NET)
+  M.active = {}                  -- players with a victory running or gone (server)
+
+  -- Hidden: not drawn (everyone), no shadow, no weapon model, not solid and no traces (COLLISION_GROUP_IN_VEHICLE),
+  -- no damage (EntityTakeDamage below). CHOICE: vanilla has nobody else in the level.
+  local function ghost(ply)
+    if ply.SpikeVictoryGhost then return end
+    ply.SpikeVictoryGhost = {group = ply.GetCollisionGroup and ply:GetCollisionGroup() or nil}
+    if ply.SetCollisionGroup and COLLISION_GROUP_IN_VEHICLE then ply:SetCollisionGroup(COLLISION_GROUP_IN_VEHICLE) end
+    if ply.SetNoDraw then ply:SetNoDraw(true) end
+    if ply.DrawShadow then ply:DrawShadow(false) end
+    if ply.DrawWorldModel then ply:DrawWorldModel(false) end
+    hook.Run("SpikeVictoryGone", ply)
+  end
+  local function unghost(ply)
+    local g = ply.SpikeVictoryGhost
+    if not g then return end
+    ply.SpikeVictoryGhost = nil
+    if ply.SetCollisionGroup then ply:SetCollisionGroup(g.group or COLLISION_GROUP_PLAYER) end
+    if ply.SetNoDraw then ply:SetNoDraw(false) end
+    if ply.DrawShadow then ply:DrawShadow(true) end
+    if ply.DrawWorldModel then ply:DrawWorldModel(true) end
+  end
+  M.Ghost, M.Unghost = ghost, unghost
+
+  -- Ends a player's victory (running or gone): visible, solid and free again where he is. Gamemodes call it through
+  -- a respawn (PlayerSpawn below); M.Clear is for code that wants him back in place.
+  function M.Clear(ply)
+    if not IsValid(ply) then return end
+    unghost(ply)
+    if ply.SetNWFloat then ply:SetNWFloat(M.NW, 0) end
+    M.active[ply] = nil
+    ply.SpikeVictoryTest, ply.SpikeVictoryBaseT0 = nil, nil
+  end
+
+  -- The players with a victory now (running or gone).
+  function M.Players()
+    local out = {}
+    for ply in pairs(M.active) do if IsValid(ply) and t0(ply) > 0 then out[#out + 1] = ply end end
+    return out
+  end
 
   -- Starts the victory for one player or a list. opts.names = the names for the "wins!" line (default: the players'
   -- names; a gamemode can pass e.g. {"Blue team"}). Dead or invalid players get no pose (CHOICE) but stay in the
@@ -61,8 +152,10 @@ if SERVER then
       if IsValid(ply) and ply:IsPlayer() then
         names[#names + 1] = ply:Nick()
         if ply:Alive() and #list < M.MAX then
+          M.Clear(ply)                     -- a second win while gone: back first, then the new one
           local seed = math.random(0, 65535)
           ply:SetNWFloat(M.NW, now)
+          M.active[ply] = true
           list[#list + 1] = {ply = ply, pos = ply:GetPos(), seed = seed}
           ply.SpikeVictoryLast = {t = now, pos = ply:GetPos(), seed = seed}   -- testplan step "victory"
         end
@@ -83,7 +176,7 @@ if SERVER then
     return #list
   end
 
-  -- Seconds until every running victory is over (results screens wait this), 0 = none.
+  -- Seconds until every running victory's warp-out is over (results screens wait this), 0 = none.
   function M.Remaining(now)
     now = now or CurTime()
     local r = 0
@@ -91,14 +184,48 @@ if SERVER then
     return r
   end
 
-  hook.Add("PlayerSpawn", "spikegmod_victory", function(ply) ply:SetNWFloat(M.NW, 0) end)
-  hook.Add("PlayerDeath", "spikegmod_victory", function(ply) ply:SetNWFloat(M.NW, 0) end)
+  -- spike_victory: back on the ground where he stood, with the spawn warp-in (or just there when it is off).
+  function M.TestReturn(ply)
+    local base = ply.SpikeVictoryBase
+    M.Clear(ply)
+    if base and ply.SetPos then ply:SetPos(base) end
+    local SF = SpikeGmod.SpawnFx
+    if SF and SF.Start then SF.Start(ply) end
+  end
 
-  -- Test aid (host / server console): spike_victory [all] plays it on you (or on every player).
+  -- Per server tick: hide the winners at HIDE_AT; spike_victory's return; forget the dead and the gone-away.
+  function M.ServerTick(now)
+    now = now or CurTime()
+    for ply in pairs(M.active) do
+      if not IsValid(ply) or t0(ply) <= 0 then
+        M.active[ply] = nil
+      elseif ply.Alive and not ply:Alive() then
+        M.Clear(ply)
+      else
+        local k = M.Tick(ply, now)
+        if k and k >= Core.HIDE_AT then ghost(ply) end
+        if ply.SpikeVictoryTest and k and k >= Core.LENGTH + M.TEST_BACK / Core.TICK then M.TestReturn(ply) end
+      end
+    end
+  end
+  hook.Add("Think", "spikegmod_victory", function() M.ServerTick(CurTime()) end)
+
+  hook.Add("PlayerSpawn", "spikegmod_victory", function(ply) M.Clear(ply) end)
+  hook.Add("PlayerDeath", "spikegmod_victory", function(ply) M.Clear(ply) end)
+  hook.Add("PlayerDisconnected", "spikegmod_victory", function(ply) M.active[ply] = nil end)
+  -- Hidden winners take no damage (monkey shots, pvp, falls, anything else).
+  hook.Add("EntityTakeDamage", "spikegmod_victory", function(ent)
+    if IsValid(ent) and ent.IsPlayer and ent:IsPlayer() and (ent.SpikeVictoryGhost or M.Hidden(ent)) then return true end
+  end)
+
+  -- Test aid (host / server console): spike_victory [all] plays it on you (or on every player); the warp-out then
+  -- brings you back after TEST_BACK s with the spawn warp-in (CHOICE: gamemodes keep the winners hidden).
   concommand.Add("spike_victory", function(ply, _, args)
     if IsValid(ply) and not (ply:IsListenServerHost() or ply:IsSuperAdmin()) then return end
-    if args[1] == "all" or not IsValid(ply) then M.Play(player.GetAll()) else M.Play(ply) end
-  end, nil, "Spike: play the stage-clear victory on yourself (all = every player). Host only.")
+    local who = (args[1] == "all" or not IsValid(ply)) and player.GetAll() or {ply}
+    M.Play(who)
+    for _, p in ipairs(who) do if M.active[p] then p.SpikeVictoryTest = true end end
+  end, nil, "Spike: play the stage-clear victory on yourself (all = every player), back after the warp-out. Host only.")
   return M
 end
 
@@ -116,10 +243,11 @@ end
 net.Receive(M.NET, function()
   local n = net.ReadUInt(8)
   local me = LocalPlayer and LocalPlayer()
-  local show = {born = CurTime(), mine = false}
+  local show = {born = CurTime(), mine = false, winners = {}}
   for _ = 1, n do
     local ply, pos, seed = net.ReadEntity(), net.ReadVector(), net.ReadUInt(16)
     if IsValid(ply) and ply == me then show.mine = true end
+    show.winners[#show.winners + 1] = {ply = ply, seed = seed}
     local ed = EffectData()
     ed:SetOrigin(pos)
     ed:SetMagnitude(seed)
@@ -130,6 +258,40 @@ net.Receive(M.NET, function()
   M.shows[#M.shows + 1] = show
   SpikeGmod.VictoryLast = show      -- testplan step "victory" (read only)
 end)
+
+-- The exit warp effect at a winner when his own (networked) clock reaches WARP_AT: every client from the same start
+-- time and the same seed (the server's, stepped once by the vanilla LCG so it differs from the sparkle's).
+M.WARP_EFFECT = "spikegmod_warpout"
+function M.WarpCheck(w, now)
+  if w.warped or not IsValid(w.ply) then return end
+  local k = M.Tick(w.ply, now)
+  if not k or k < Core.WARP_AT then return end
+  w.warped = true
+  if k >= Core.LENGTH or (w.ply.Alive and not w.ply:Alive()) then return end   -- joined late / dead: no effect
+  local ed = EffectData()
+  ed:SetOrigin(w.ply:GetPos())
+  ed:SetMagnitude((w.seed * 5 + 1) % 65536)
+  ed:SetEntity(w.ply)
+  util.Effect(M.WARP_EFFECT, ed)
+end
+
+-- The exit stretch (x / z 1 - t/8, height 1 + t/2, about his feet: GUESS, as the spawn warp) and the hiding.
+local function unscale(ply)
+  if ply.SpikeVictoryScaled then
+    ply.SpikeVictoryScaled = nil
+    ply:DisableMatrix("RenderMultiply")
+  end
+end
+hook.Add("PrePlayerDraw", "spikegmod_victory", function(ply)
+  local d = M.DrawState(ply)
+  if not d then unscale(ply) return end
+  if d.hidden then unscale(ply) return true end
+  local mx = Matrix()
+  mx:Scale(Vector(d.sxz, d.sxz, d.sy))
+  ply:EnableMatrix("RenderMultiply", mx)
+  ply.SpikeVictoryScaled = true
+end)
+hook.Add("PostPlayerDraw", "spikegmod_victory", function(ply) unscale(ply) end)
 
 local function jingleFile() return file.Exists(Core.JINGLE, "GAME") end
 
@@ -149,6 +311,7 @@ hook.Add("Think", "spikegmod_victory", function()
       s.rumbled = true
       if SpikeGmod.Rumble and SpikeGmod.Rumble.Fire then SpikeGmod.Rumble.Fire(Core.RUMBLE) end
     end
+    for _, w in ipairs(s.winners or {}) do M.WarpCheck(w, now) end
     if k < Core.LENGTH + 30 then keep[#keep + 1] = s end
   end
   M.shows = keep

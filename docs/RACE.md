@@ -169,6 +169,12 @@ User: "Make the arrow pointing to the next checkpoint 3D, so it can show whether
   when the gate is more than 64 u above or below: "↑ 120 u" (blue) / "↓ 120 u" (orange). GUESS: Roboto (GMod's
   font) draws the arrows; if not, the number still reads.
 
+### Vanilla course on ae_stadium_attack (helper/stadium-map s8)
+On a map whose level data carries a `course` (Stadium Attack) the race skips the random course (user 2026-12-12):
+start = Spike's start facing -x, no checkpoints, the vanilla goal box is the finish (x / y only, strict, EXE
+0x8013D060), the two dash zones are the speed rings with their vanilla 128 u boxes (feet inside, x axis). Distances
+to the finish are straight (CHOICE). Details: docs/stadium.md "In GMod". Code: sr_course.lua `vanilla`, init.lua.
+
 ### Speed rings (vanilla dash zones as round rings)
 - Spread over the legs in proportion to their length, evenly along each leg's path, never within 200 u of a gate
   (CHOICE); each dropped to the ground under the path (none in water / walls).

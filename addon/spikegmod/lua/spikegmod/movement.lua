@@ -47,7 +47,9 @@ M.ANIMS = {"idle", "walk", "jog", "run", "jump_start", "jump", "djump_start", "d
            -- helper/punch (appended): the Magic Punch's crouch punch 129
            "punch_crouch",
            -- [helper/race] (appended): main anim 6, the dash zone's run (Spike Race's speed rings)
-           "dash"}
+           "dash",
+           -- [helper/stadium-map] (appended): main anim 77, the hurting floor's hold before the bounce
+           "lava"}
 local ANIM_ID = {}
 for i, n in ipairs(M.ANIMS) do ANIM_ID[n] = i end
 local FL_EE, FL_JUMP, FL_ACTIVE, FL_DJYAW, FL_JDOWN = 1, 2, 4, 8, 16
@@ -236,6 +238,14 @@ hook.Add("Move", "spikegmod_movement", function(ply, mv)
   -- [helper/victory] the stage-clear pose (vanilla game mode 9, spikegmod/victory.lua): no input, velocity 0 (EXE
   -- 0x8007B7EC zeroes it); gravity and landing stay (CHOICE: a GMod player can win in the air). Both movement modes.
   local VI = SpikeGmod.Victory
+  -- [helper/victory-warp] from the idle (tick 103) on: the vanilla exit jump / double jump, frozen at the warp, and
+  -- held there while hidden (spikegmod/victory.lua HoldMove; both movement modes)
+  if VI and VI.Holding and VI.Holding(ply) then
+    local s = M.Active(ply) and load(ply) or nil
+    VI.HoldMove(ply, mv, s and s.active and s or nil)
+    if s and s.active then save(ply, s) end
+    return true
+  end
   if VI and VI.Locked(ply) then
     VI.LockMove(mv)
     if M.Active(ply) then
@@ -276,6 +286,13 @@ hook.Add("Move", "spikegmod_movement", function(ply, mv)
   if dz then ply.SpikeDashPending = nil; Core.dashStart(s, dz.yaw) end
   local stick = stickOf(ply, mv)
   local grounded = ply:OnGround()
+  -- [helper/stadium-map] a hurting floor (Stadium Attack's lava, levels/hazards.lua): anim 77, then the bounce
+  local HZ, LD = SpikeGmod.Hazards, SpikeGmod.LevelData
+  if HZ and LD and LD.volumes then
+    local o = mv:GetOrigin()
+    local lava = HZ.lavaLanding(LD, {x = o.x, y = o.y, z = o.z}, grounded, s.vy)
+    if lava and Core.lavaHit(s) and SERVER and SpikeGmod.LavaHurt then SpikeGmod.LavaHurt(ply, lava) end
+  end
   local depth = M.WaterDepth(ply, mv:GetOrigin())
   local inWater = Core.swimming(s)
   local leaving = Core.AIR[s.anim] and s.vy < 0          -- jumped out (cond 48): rising, not caught again

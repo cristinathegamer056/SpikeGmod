@@ -493,4 +493,75 @@ function T.loop_muted_by_spike_sound_0()
   eq(env.played[#env.played].vol, 0)
 end
 
+-- [helper/jakegrunt] A Jake player's double jump plays his grunt (jake_voice_jump) in place of Spike's line, for
+-- himself (2-D) and for other players (3-D at Jake); Spike and single jumps unchanged; missing file -> Spike's line.
+local JAKE_MDL = "models/spikegmod/jake.mdl"
+local function jakeData(withGrunt)
+  local d = {sounds = {}, anim_events = {main = {}}}
+  for k, v in pairs(DATA.sounds) do d.sounds[k] = v end
+  for k, v in pairs(DATA.anim_events.main) do d.anim_events.main[k] = v end
+  d.sounds.spike_voice_double_jump = {file = "spikegmod/spike/voice_double_jump.wav", volume = 0.6, channel = "CHAN_VOICE", id = 133, kind = "raw"}
+  if withGrunt then
+    d.sounds.jake_voice_jump = {file = "spikegmod/jake/voice_jump.wav", volume = 0.55, channel = "CHAN_VOICE", id = 177, kind = "raw"}
+  end
+  d.anim_events.main.double_jump_start = {{0, "spike_voice_double_jump"}}
+  return d
+end
+local function loadJake(withGrunt)
+  local env = load(jakeData(withGrunt))
+  SpikeGmod.CharacterOf = function(p)
+    if not IsValid(p) then return nil end
+    local m = p:GetModel()
+    return m == JAKE_MDL and "jake" or m == "models/spikegmod/spike.mdl" and "spike" or nil
+  end
+  return env
+end
+local function doubleJump(env, ents)
+  env.think()
+  for _, e in ipairs(ents) do e.o.seq, e.o.cycle = "double_jump_start", 0; e.o.dur.double_jump_start = 10 / 30 end
+  env.think()
+end
+
+function T.jake_double_jump_plays_his_grunt_for_everyone()
+  local env = loadJake(true)
+  env.me = fakeEnt({index = 1, model = JAKE_MDL, pos = vec(0, 0, 0), yaw = 0})
+  local other = fakeEnt({index = 2, model = JAKE_MDL, pos = vec(0, -1280, 0)})   -- another Jake, 3-D
+  local spike = fakeEnt({index = 3, pos = vec(100, 0, 0)})                       -- a Spike player near
+  env.players = {env.me, other, spike}
+  doubleJump(env, {env.me, other, spike})
+  eq(names(env.M, 1), "jake_voice_jump"); eq(names(env.M, 2), "jake_voice_jump")
+  eq(names(env.M, 3), "spike_voice_double_jump")
+  local byPath = {}
+  for _, p in ipairs(env.played) do byPath[#byPath + 1] = p end
+  eq(#byPath, 3)
+  eq(byPath[1].path, "sound/spikegmod/jake/voice_jump.wav"); eq(byPath[1].vol, 0.55); eq(byPath[1].pan, 0)   -- own: 2-D
+  eq(byPath[2].path, "sound/spikegmod/jake/voice_jump.wav")
+  assert(math.abs(byPath[2].vol - 0.55 * 0.5) < 1e-9, byPath[2].vol); assert(math.abs(byPath[2].pan - 1) < 1e-9)  -- 3-D
+  eq(byPath[3].path, "sound/spikegmod/spike/voice_double_jump.wav")
+end
+
+function T.jake_single_jump_unchanged()
+  local env = loadJake(true)
+  env.me = fakeEnt({index = 1, model = JAKE_MDL}); env.players = {env.me}
+  env.think(); env.me.o.seq = "jump_start"; env.think()
+  eq(names(env.M, 1), "spike_jump")
+end
+
+function T.jake_without_the_grunt_file_falls_back_to_spikes_line()
+  local env = loadJake(false)
+  env.me = fakeEnt({index = 1, model = JAKE_MDL}); env.players = {env.me}
+  doubleJump(env, {env.me})
+  eq(names(env.M, 1), "spike_voice_double_jump")
+  eq(env.played[#env.played].path, "sound/spikegmod/spike/voice_double_jump.wav")
+end
+
+function T.jake_grunt_source_backend_emits_the_jake_soundscript()
+  local env = loadJake(true)
+  env.cvars.spike_sound_backend = "source"
+  env.me = fakeEnt({index = 1, model = JAKE_MDL}); env.players = {env.me}
+  doubleJump(env, {env.me})
+  eq(env.me.o.emitted[1], "spikegmod.jake_voice_jump"); eq(env.me.o.emitted[5], CHAN_VOICE)
+  eq(env.added["spikegmod.jake_voice_jump"].sound, "spikegmod/jake/voice_jump.wav")
+end
+
 return T

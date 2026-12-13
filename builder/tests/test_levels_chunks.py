@@ -371,6 +371,81 @@ class ShadingTests(ChunkTestCase):
 DISC = os.environ.get('SPIKE_DISC')
 
 
+class SkyCullTests(unittest.TestCase):
+    """Vanilla's back-face test on sky models (chunks.sky_hidden, EXE 0x800191D8): synthetic quads round the eye."""
+    # A quad on the +z side, wound so the eye at the origin sees its front (v0 v1 v2 and v3 v1 v2 as the drawer).
+    FRONT = [(-100, -100, 1000), (100, -100, 1000), (-100, 100, 1000), (100, 100, 1000)]
+
+    def test_front_kept_back_dropped(self):
+        f = np.array(self.FRONT, float)
+        front = chunks.sky_hidden(f, (-500, 500, 0)); back = chunks.sky_hidden(f[[1, 0, 3, 2]], (-500, 500, 0))
+        self.assertNotEqual(front, back)
+        self.assertTrue(back or front)
+
+    def test_any_eye_seeing_front_keeps_it(self):
+        f = np.array(self.FRONT, float)
+        hid = f if chunks.sky_hidden(f, (0,)) else f[[1, 0, 3, 2]]   # the back-facing winding
+        # a plane through y = 0 tilted: seen from below the front, from above the back -> kept if any eye sees it
+        tilt = np.array([(-100, 0, 1000), (100, 0, 1000), (-100, 200, 600), (100, 200, 600)], float)
+        a, b = chunks.sky_hidden(tilt, (-2000,)), chunks.sky_hidden(tilt, (2000,))
+        self.assertNotEqual(a, b)
+        self.assertFalse(chunks.sky_hidden(tilt, (-2000, 2000)))
+        self.assertTrue(chunks.sky_hidden(hid, (-500, 500, 0)))
+
+    def test_hidden_sky_face_not_exported(self):
+        f = np.array(self.FRONT, float)
+        vis, hid = (f, f[[1, 0, 3, 2]]) if not chunks.sky_hidden(f, (0,)) else (f[[1, 0, 3, 2]], f)
+        sky = obj(np.vstack([vis, hid]), [face((0, 1, 2, 3)), face((4, 5, 6, 7))], (0, 0, 0), kind='sky', solid=False)
+        only_hidden = obj(hid, [face((0, 1, 2, 3))], (0, 0, 0), kind='sky', solid=False)
+        lv = level(objects=[sky, only_hidden])
+        d = tempfile.mkdtemp()
+        try:
+            jobs = chunks.export_chunks(lv, d)
+            objs = [j for j in jobs if j.role == 'sky']
+            self.assertEqual(len(objs), 1)                  # model 8 had only a hidden face: no job at all
+            self.assertEqual(objs[0].tris, 2)               # model 7 keeps its front quad only
+        finally: shutil.rmtree(d, ignore_errors=True)
+
+
+class RingCullTests(unittest.TestCase):
+    """chunks.never_seen on a y-turning ring backdrop (s10, Fossil Field model 8's blue panels): a face whose front
+    looks out of the ring is back-facing from every view point inside it at every turn angle -> not exported."""
+    R = 1000
+
+    def ring(self, outward):
+        # one upright panel at x = R facing +x (outward) or -x (inward); quad v0 v1 v2 / v3 v1 v2
+        R = self.R
+        q = [(R, 0, -100), (R, 0, 100), (R, -200, -100), (R, -200, 100)]
+        if chunks.back_from_all(np.array(q, float), np.array([[0.0, -100.0, 0.0]])) == outward: pass
+        else: q = [q[1], q[0], q[3], q[2]]
+        return obj(q, [face((0, 1, 2, 3))], (0, 0, 0), kind='ring', solid=False, mover=0)
+
+    def lv(self, o):
+        L = level(objects=[o], movers=[Mover('rotate', dict(axis='y', period_ticks=2160, psx_sign=-1, start_tick=0))])
+        t = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+        L.view_points = np.array([(r * np.cos(a), y, r * np.sin(a)) for r in (0, 400, 800) for a in t
+                                  for y in (0, -300)] + [(1300, -100, 1300)])    # last: a corner outside the ring
+        return L
+
+    def test_outward_panel_dropped_inward_kept(self):
+        out, inn = self.ring(True), self.ring(False)
+        self.assertEqual(chunks.never_seen(self.lv(out), out), {0})
+        self.assertEqual(chunks.never_seen(self.lv(inn), inn), set())
+
+    def test_no_view_points_or_not_ring_keeps_all(self):
+        o = self.ring(True)
+        L = self.lv(o); L.view_points = None
+        self.assertEqual(chunks.never_seen(L, o), set())
+        st = self.ring(True); st.model.kind = 'static'
+        self.assertEqual(chunks.never_seen(self.lv(st), st), set())
+
+    def test_dropped_ring_face_not_exported(self):
+        o = self.ring(True)
+        d = tempfile.mkdtemp()
+        try: self.assertEqual([j for j in chunks.export_chunks(self.lv(o), d) if j.role == 'ring'], [])
+        finally: shutil.rmtree(d, ignore_errors=True)
+
+
 @unittest.skipUnless(DISC and os.path.isfile(DISC), 'needs SPIKE_DISC')
 class DiscChunkTests(unittest.TestCase):
     @classmethod

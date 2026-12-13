@@ -100,5 +100,54 @@ M.step, M.done, M.blend = F.step, F.done, F.blend
 -- Sounds to start at tick k (names), or nil.
 function M.soundsAt(k) return M.SOUNDS[M.counter(k)] end
 
+-- ---------------------------------------------------------------- the exit warp (game mode 13) [helper/victory-warp]
+-- Vanilla's warp-out, the end of a stage clear (core/victory.lua): game event 13 (0x8007BC50) = mode 13, counter
+-- Spike+0x100 = 0. Mode 13 each tick (0x80061068 -> 0x80068B1C): velocity 0, draw 0x800689F0 with the counter t
+-- (Spike drawn only while t < 8, scaled (1 - t/8, 1 + t/2, 1 - t/8): the spawn's stretch, now growing), then while
+-- t < 16 the effect 0x8006CC28(t), then t + 1. The counter only counts up: he stays hidden (the level then ends).
+-- MEASURED (research copy, slot 9, 2026-12-13): the counter reads 1 on the tick after the event (t = 0 ran there).
+--   t = 0, 4:  list 0x112 (t < 8 and t % 4 == 0)
+--   t = 1:     4 tilted rings 0x800B1A8C (count 1, delays 0, 2, 4, 6; random direction (r >> 4) & 0xFF0 per axis),
+--              sphere(+224: 56 -> 224), ring 0x800B1A38 (count 2, delay 4), the flat glow 0x800B1C28 (count 1, frame
+--              from Spike's rotation vector G+0x60) and sound 12
+--   t = 7:     40 x particle 0x29, ring 0x800B1990 (count 1, delay 0) and sound 10
+-- No bolts and no sounds 8 / 9 / 11 here (those are the spawn's).
+M.EXIT_FX = 16               -- EXE 0x80068B48: the effect runs while the counter < 0x10
+M.EXIT_SOUNDS = {[1] = {"spawn_12"}, [7] = {"spawn_10"}}   -- EXE 0x8006CD6C / 0x8006CDB4 (PlaySe 12 / 10, 2-D)
+
+-- How Spike is drawn at exit counter t: nil = normally (t <= 0), {sxz, sy} stretched, {hidden = true} from t = 8 on.
+function M.exitDraw(t)
+  if t == nil or t <= 0 then return nil end
+  if t >= M.SHOW then return {hidden = true} end
+  return {sxz = (4096 - t * 512) / 4096, sy = (4096 + t * 2048) / 4096}
+end
+
+local function exitTick(st, t)
+  if t < 8 and t % 4 == 0 then F.addList(st, 0x112) end
+  if t == 1 then
+    for i = 0, 3 do
+      local v = {}
+      for a = 1, 3 do v[a] = math.floor(F.rnd(st) / 256) * 16 end
+      F.addRings(st, "burst_tilt", 1, i * 2, v)
+    end
+    F.addSphere(st, 224)
+    F.addRings(st, "burst_grow", 2, 4, nil)
+    F.addRings(st, "glow_disc", 1, 0, {0, 1, 0})   -- level, as the spawn's (GUESS: same frame note there)
+  end
+  if t == 7 then
+    for _ = 1, 40 do F.addParticle(st, 0x29) end
+    F.addRings(st, "column_b", 1, 0, nil)
+  end
+end
+
+-- The exit effect; its tick k is the counter t (k = 0 = the first mode-13 tick). Step it with M.step.
+function M.newExit(seed)
+  local st = F.new(seed)
+  st.ticks = M.EXIT_FX
+  st.onTick = function(s, k) if k >= 0 and k < M.EXIT_FX then exitTick(s, k) end end
+  return st
+end
+function M.exitSoundsAt(t) return M.EXIT_SOUNDS[t] end
+
 M.SCALE = F.SCALE
 return M

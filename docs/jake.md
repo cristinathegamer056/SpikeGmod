@@ -138,6 +138,36 @@ has no animation block of his own (the per-frame tables there belong to other ch
   and for voice either Spike's voice lines, or the user's picks from the candidates above mapped onto the same
   events (double jump 133, swing 134, catch 132, hurt 137, ...), or silence.
 
+### Jake's jump grunt (helper/stadium-surf, s8 2026-12-13; EXE + GAME DATA + MEASURED)
+- **SE id 177** = id table 0x800B2D08 entry (key 2, group 0, index 5): the LEVEL bank slot, index 5 (ids 172-197 =
+  level g0 i0-25). EXE / GAME DATA.
+- **Bank in the races = DAT 27**: for level 0x13 / 0x24 the play init loads DAT 27 to 0x80146000 (EXE 0x8005C874..
+  0x8005C8A8: 0x800112E4(0x1B, 0x80146000), then 0x8001256C(0)); the race load lists have no sound bundle. DAT 27's SE
+  bank has 6 SEs (ids 172-177); **27 g0 i5 = one note (key 33, vel 100, program 0), 0.39 s**. Its sample is in no other
+  level bank (PCM hash compare over 89, 191, 229, 245, 277, 286, 289, 292, 310), so it is not the 229 i17 / 245 i4 pair
+  above. GAME DATA. Render (not in git): `build\jake_voice\jake_jump_177_dat27_g0_i5.wav`.
+- **Code (EXE, live RAM in the race)**: the monkey jump state 0x80035A80 (+0x78 = 4) -> jump arc 0x800364BC -> if
+  0x800339EC() (true when the world G+0x122 is 3, 6 or 8, or the level G+0x126 is 0x46 = Monkey Madness) it queues
+  3-D SE **177 then 17** (the common jump sound, (0, 1, 0)) at the monkey's position (0x80033744, a 16-slot queue,
+  0x800E6780). Jake runs on the monkey code (racer slot 0 at 0x800E5500, +0x7A = 4; state +0x5E 3 = jump). Another
+  PlaySe(177) (2-D) sits at 0x800891C0 in the world-hit-object code (not traced). In worlds 6 / 8 and level 0x46 id 177
+  is that level's own g0 i5 (245 g0 i5 rendered beside it for comparison, `b245_g0_i5.wav`; GUESS: Jake or Specter
+  levels).
+- **MEASURED** (research copy, Stadium Attack, Spike teleported next to Jake every poll so the 3-D sound is in range,
+  id-table handle method of NOTES "Sounds"): every Jake jump (13 of 13 entries into state 3) played 177 + 17 together,
+  landing 19, water entry 114 (Jake swims, state 11), a slope slip 43. No other id at jumps: **every jump, no
+  double-jump variant** (Jake showed no second jump). At the goal (Jake won) ids 172 and 173 played a few s apart
+  (GUESS: his win cheer / taunt = 27 g0 i0 / i1). Caveat: the research copy reached the race by a RAM level request
+  that does not load DAT 27, so what sounded there was the Time Station bank's i5; the ids and the code are measured,
+  the bank is EXE.
+- Port (helper/jakegrunt, 2026-12-13): `builder/soundexport.py` LEVEL_SOUNDS exports 27 g0 i5 as `jake_voice_jump`
+  (`sound/spikegmod/jake/voice_jump.wav`, raw sample bit exact, 16042 Hz, 6216 samples = 0.39 s, vanilla volume law
+  0.5532; the export checks the EXE id table says 177 = (2, 0, 5)). `core/sound_logic.lua` CHARACTER_SOUNDS + the hook
+  in `sound_events` M.Play: a Jake player's `spike_voice_double_jump` (133, anim event of double_jump_start) plays
+  `jake_voice_jump` instead (user 2026-12-13: DOUBLE JUMP only, NOT VANILLA timing). Spike's jump sound 17 is not on
+  the double jump in our port (only jump_start has it), so the grunt plays alone there; single jumps, Spike and every
+  other voice unchanged. Not built -> Spike's line.
+
 ## 5. Plan for playable Jake (candidate A)
 
 ### Builder (about half a day, with tests)
