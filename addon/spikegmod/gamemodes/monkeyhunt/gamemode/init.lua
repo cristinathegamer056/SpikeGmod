@@ -108,7 +108,10 @@ local function clearHuntMonkeys(all)
   MH.DispensersPlaced = nil
   MH.DispJob = nil   -- [helper/disp100] a placement still running stops
   for _, e in ipairs(ents.GetAll()) do
-    if IsValid(e) and ((all and e.SpikeMonkey == true) or e.MonkeyHunt ~= nil
+    -- [s12] a caught monkey removes itself 0.5 s later (spike_monkey.lua: its clients copy it into the net for the
+    -- struggle first); removing it here took the last monkey's struggle away
+    local caught = e.SpikeMonkey == true and e.GetCaught ~= nil and e:GetCaught()
+    if IsValid(e) and not caught and ((all and e.SpikeMonkey == true) or e.MonkeyHunt ~= nil
         or e:GetClass() == "spike_attack_shot") then
       e:Remove()
     end

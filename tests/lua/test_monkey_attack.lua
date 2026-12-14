@@ -147,7 +147,8 @@ function T.tantrum_pulses()
     for _, e in ipairs(ev) do if e.kind == "pulse" then if e.hit then hits = hits + 1 else bumps = bumps + 1 end end end
     t = t + 1
   end
-  eq(bumps, 6); eq(hits, 1); eq(t, 24)              -- 3 anims of 8 frames, 2 bumps each, the blast at the end
+  -- 3 anims of 8 frames, 2 bumps each, the blast one tick after the third anim (MEASURED, helper/monkeyhit: 25 ticks)
+  eq(bumps, 6); eq(hits, 1); eq(t, 25)
 end
 function T.out_of_range_gives_up()
   local st = {}
@@ -366,13 +367,14 @@ function T.tantrum_anim_replays_through_the_whole_attack()
       eq(seqName, "anim_38")
       n = n + 1; cycles[n] = b.atkCycle
     end
-    eq(n, 23, prof .. ": 24 ticks of tantrum (the last one ends it)")
+    eq(n, 24, prof .. ": 25 ticks of tantrum (the last one ends it; MEASURED, helper/monkeyhit)")
     local restarts, held = 0, 0
     for i = 2, n do
       if cycles[i] < cycles[i - 1] then restarts = restarts + 1; near(cycles[i], 0) end
       if cycles[i] == cycles[i - 1] then held = held + 1 end
     end
-    eq(restarts, 2, prof .. ": the anim plays 3 times"); eq(held, 0, prof .. ": never stands on one frame")
+    -- the anim plays 3 times, then the blast tick shows frame 0 again (MEASURED: monkey +0x5C = first frame, 773)
+    eq(restarts, 3, prof .. ": 3 plays + the blast tick at frame 0"); eq(held, 0, prof .. ": never stands on one frame")
   end
 end
 

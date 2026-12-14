@@ -18,8 +18,11 @@ function MP.Bodies()
   local t = engine.TickCount()
   if t ~= cacheTick then
     cacheTick, cache = t, {}
-    for _, e in ipairs(ents.FindByClass("spike_monkey")) do
-      if IsValid(e) and not (e.GetCaught and e:GetCaught()) then cache[#cache + 1] = e:GetPos() end
+    -- [helper/monkeyhit] every monkey class: the variants (gunner, brawler, pistol, thrower, bomber, snow, suit) derive
+    -- from spike_monkey and are DEBRIS_TRIGGER too, but FindByClass("spike_monkey") missed them, so players walked
+    -- straight through them (user 2026-12-14: "monkeys should block Spike")
+    for _, e in ipairs(ents.FindByClass("spike_monkey*")) do
+      if IsValid(e) and e.SpikeMonkey == true and not (e.GetCaught and e:GetCaught()) then cache[#cache + 1] = e:GetPos() end
     end
   end
   return cache
@@ -34,7 +37,12 @@ function MP.Apply(ply, mv)
   if not moved then return false end
   -- vanilla moves Spike without a wall test (his own wall collision runs next tick); GMod would leave him stuck in
   -- the wall, so the push stops at walls and props (CHOICE)
-  local tr = util.TraceHull({start = o, endpos = Vector(x, y, o.z), mins = ply:OBBMins(), maxs = ply:OBBMaxs(),
+  -- [helper/monkeyhit] the movement hull (standing / ducked), as the engine's own move uses (CHOICE: was OBBMins)
+  local mins, maxs
+  if ply.Crouching and ply:Crouching() and ply.GetHullDuck then mins, maxs = ply:GetHullDuck()
+  elseif ply.GetHull then mins, maxs = ply:GetHull() end
+  if not mins then mins, maxs = ply:OBBMins(), ply:OBBMaxs() end
+  local tr = util.TraceHull({start = o, endpos = Vector(x, y, o.z), mins = mins, maxs = maxs,
                              mask = MASK_PLAYERSOLID, filter = ply, collisiongroup = COLLISION_GROUP_PLAYER_MOVEMENT})
   if tr.StartSolid then return false end
   mv:SetOrigin(tr.HitPos)

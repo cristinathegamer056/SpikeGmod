@@ -32,9 +32,16 @@ local function alive(ply) return IsValid(ply) and ply:Alive() end
 function M.Holding(ply)
   return alive(ply) and Core.holding(M.Tick(ply)) or false
 end
+-- [s12] With spike_smooth on the stretch blends between ticks (Core.drawSmooth); spike_smooth 0 = the tick value.
 function M.DrawState(ply)
   if not alive(ply) then return nil end
-  return Core.draw(M.Tick(ply))
+  local k = M.Tick(ply)
+  local Sm = SpikeGmod and SpikeGmod.Smooth
+  if Core.drawSmooth and k and not (Sm and Sm.on and not Sm.on()) then
+    local x = (CurTime() - ply:GetNWFloat(M.NW, 0)) / M.TICK + 1e-6      -- the same count M.Tick floors
+    return Core.drawSmooth(k, x - math.floor(x))
+  end
+  return Core.draw(k)
 end
 function M.Hidden(ply)
   local d = M.DrawState(ply)

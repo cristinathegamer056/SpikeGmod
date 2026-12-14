@@ -218,7 +218,10 @@ function M.step(st, inp, world)
   local ux, uz = normS(P.x - eye.x, P.z - eye.z)            -- 0x80047360 (scratch 0x78)
   st.toCam = trunc(-(F.x * ux + F.z * uz), 4096)
   if stick >= M.STICK_MOVING then st.mov = inc(st.mov) else st.mov = 0 end
-  if stick == 0 and P.x == st.last.x and P.y == st.last.y and P.z == st.last.z then
+  -- [s12] inp.spin: a club spin is running (right stick circled). MEASURED (docs/capture.md): vanilla zeroes the still
+  -- counter on every spin tick with the left stick idle (EXE 0x80048EF8: pad word 0x800E54A0 != 0; GUESS: that word
+  -- sees the right stick too), so the camera does not chase his spinning facing.
+  if stick == 0 and not inp.spin and P.x == st.last.x and P.y == st.last.y and P.z == st.last.z then
     st.still = inc(st.still)
   else
     st.still = 0

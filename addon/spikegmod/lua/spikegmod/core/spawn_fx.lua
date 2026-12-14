@@ -49,6 +49,28 @@ function M.draw(k)
   if t <= 0 then return nil end
   return {sxz = (4096 - t * 512) / 4096, sy = (4096 + t * 2048) / 4096}
 end
+-- [s12] The warp-in stretch drawn between ticks (CHOICE, user: the 30 Hz steps looked jerky): k = tick, frac = 0..1
+-- into it. One tick behind: from tick k - 1's stretch (counter t + 1) to tick k's (t). The first shown tick (t = 7,
+-- the one after hidden) is drawn as is; t = 0 blends from t = 1 toward normal. Hidden / normal ticks as M.draw.
+function M.drawSmooth(k, frac)
+  local d = M.draw(k)
+  if not M.holding(k) then return nil end
+  if d and d.hidden then return d end
+  local t = M.counter(k)
+  local tf = math.min(M.SHOW - 1, t + 1 - math.max(0, math.min(1, frac or 1)))
+  if t >= M.SHOW - 1 then tf = t end
+  if tf <= 0 then return nil end
+  return {sxz = (4096 - tf * 512) / 4096, sy = (4096 + tf * 2048) / 4096}
+end
+-- [s12] The exit stretch drawn between ticks (CHOICE, user: the 30 Hz steps looked jerky): t = this tick's counter,
+-- frac = 0..1 into it; blends from tick t - 1's stretch to tick t's (one tick behind, as spike_smooth elsewhere).
+-- The stretch is linear in t, so this is exitDraw's formula at t - 1 + frac. Hidden from t = SHOW, as vanilla.
+function M.exitDrawSmooth(t, frac)
+  if t == nil or t <= 0 then return nil end
+  if t >= M.SHOW then return {hidden = true} end
+  local tf = t - 1 + math.max(0, math.min(1, frac or 1))
+  return {sxz = (4096 - tf * 512) / 4096, sy = (4096 + tf * 2048) / 4096}
+end
 
 local function trunc4(x) if x < 0 then return -math.floor(-x / 4) end return math.floor(x / 4) end
 

@@ -178,12 +178,14 @@ local function effectEnv(now)
   env.RENDERGROUP_OPAQUE = 6
   env.ClientsideModel = function(mdl)
     local c = {mdl = mdl}
-    function c:SetPos() end function c:SetAngles(a) self.ang = a end function c:SetSkin() end
+    function c:SetPos(p) self.pos = p end function c:SetAngles(a) self.ang = a end function c:SetSkin() end
     function c:SetBodygroup() end function c:SetSubMaterial() end function c:SetColor() end
     function c:DrawShadow(b) self.shadow = b end
-    function c:LookupSequence() return 2 end function c:ResetSequence() end function c:SetCycle(x) self.cycle = x end
+    function c:LookupSequence(n) self.looked = n; return 2 end function c:ResetSequence() end function c:SetCycle(x) self.cycle = x end
+    function c:DisableMatrix() self.matrix = nil end
     function c:GetSequence() return 2 end function c:SequenceDuration() return 0.3 end
     function c:EnableMatrix(n) self.matrix = n end
+    function c:SetRenderBounds() end   -- [helper/capture]
     function c:Remove() self.removed = true; log.removed = log.removed + 1 end
     log.models[#log.models + 1] = c
     return c
@@ -214,9 +216,10 @@ local function monkeyEnt()
   return m
 end
 
-local function data(ent, flags)
+local function data(ent, flags, start)
   return {GetOrigin = function() return vec(10, 20, 30) end, GetMagnitude = function() return 4321 end,
-          GetFlags = function() return flags end, GetEntity = function() return ent end}
+          GetFlags = function() return flags end, GetEntity = function() return ent end,
+          GetStart = function() return start or vec(0, 0, 0) end}
 end
 
 function T.effect_runs_to_the_end_and_removes_the_copy()
@@ -269,6 +272,43 @@ function T.copy_is_removed_when_the_monkey_leaves_even_if_the_effect_lingers()
   now[1] = 38 / 30 + 0.001
   assert(fx:Think(), "rings and sparks still going")
   assert(log.models[1].removed, "the copy is gone at C = 0")
+end
+
+-- [helper/capture] flag 2 + start.x = the catcher: the copy plays the struggle inside his net (core/capture.lua)
+function T.copy_struggles_in_the_catchers_net()
+  local now = {50}
+  local env, log = effectEnv(now)
+  local CC = dofile("addon/spikegmod/lua/spikegmod/core/capture.lua")
+  env.SpikeGmod.CaptureCore = CC
+  env.SpikeGmod.IsSpike = function() return true end
+  local hand = vec(100, 200, 50)
+  local ang = {Forward = function() return vec(1, 0, 0) end, Right = function() return vec(0, -1, 0) end,
+               Up = function() return vec(0, 0, 1) end}
+  env.SpikeGmod.GadgetDraw.HandFrame = function() return hand, ang end
+  local catcher = {IsPlayer = function() return true end}
+  env.Entity = function(i) return i == 7 and catcher or nil end
+  VMT.AngleEx = function(f, u) return {fwd = f, up = u} end
+  local fx = setmetatable({SetRenderBoundsWS = function() end}, {__index = env.EFFECT})
+  fx:Init(data(monkeyEnt(), 3, vec(7, 0, 0)))
+  local c = log.models[1]
+  eq(c.looked, "capture_struggle")
+  assert(env.SpikeGmod.CaptureCopies[catcher].copy == c, "the net finds its copy")
+  now[1] = 50 + 2 / 30
+  assert(fx:Think())
+  -- midpoint of net points 0 and 8 in the hand frame: PSX (24, 181.5, 0) -> GMod (24, 0, -181.5) x 0.25
+  near(c.pos.x, 100 + 6, 1e-9); near(c.pos.y, 200, 1e-9); near(c.pos.z, 50 - 181.5 * 0.25, 1e-9)
+  near(c.cycle, 3 / 9, 1e-9, "frame 3 on tick 2")
+  assert(c.ang.fwd and c.ang.up, "angles from forward + up")
+  -- up = -U = toward net point 81 (GMod hand-frame (-29, 3.5, -37.25)) from the midpoint: head toward the bag's tip
+  local l = math.sqrt(35 ^ 2 + 3.5 ^ 2 + 8.125 ^ 2)
+  near(c.ang.up.x, -35 / l, 1e-9); near(c.ang.up.y, 3.5 / l, 1e-9); near(c.ang.up.z, 8.125 / l, 1e-9)
+  -- forward = toward net point 0 (6, -6.75, -29) from the midpoint, made square to up
+  assert(math.abs(c.ang.fwd.x * c.ang.up.x + c.ang.fwd.y * c.ang.up.y + c.ang.fwd.z * c.ang.up.z) < 1e-9, "square")
+  assert(c.ang.fwd.z > 0.8 and c.ang.fwd.y < 0, "forward along net point 0")
+  now[1] = 50 + 32 / 30                     -- C = 6: squashed in world axes, angles zeroed
+  assert(fx:Think())
+  eq(c.matrix, "RenderMultiply"); eq(c.ang.y, 0)
+  VMT.AngleEx = nil
 end
 
 return T

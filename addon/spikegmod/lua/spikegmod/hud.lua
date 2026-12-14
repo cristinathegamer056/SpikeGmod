@@ -201,10 +201,19 @@ function SpikeGmod.HealthHudDebug()
           gain = livesGain.gain}, sprites = health_material() and true or false, rects = lastHealthRects}
 end
 
+-- [s12] user: the cookie (health / lives / chips), sling and gadget HUDs hide while your own victory runs (from its start
+-- until Spike comes back: respawn, spike_victory's return) and reappear with him. CHOICE: the monkey counter stays.
+local function victoryHidden(lp)
+  local V = SpikeGmod.Victory
+  return V ~= nil and V.Start0 ~= nil and V.Phase ~= nil and V.Start0(lp) > 0 and V.Phase(lp) ~= nil
+end
+SpikeGmod.HudVictoryHidden = victoryHidden
+
 hook.Add("HUDPaint", "spikegmod_health_hud", function()
   local lp = LocalPlayer()
   lastHealthRects = nil
   if not managed(lp) then hLastAlive = nil return end
+  if victoryHidden(lp) then hLastT = nil return end
   local now = RealTime()
   local dt = hLastT and math.max(0, math.min(now - hLastT, 1)) or 0
   hLastT = now
@@ -286,6 +295,7 @@ hook.Add("HUDPaint", "spikegmod_sling_hud", function()
   local lp = LocalPlayer()
   lastSlingRects = nil
   if not IsValid(lp) then return end
+  if victoryHidden(lp) then return end
   local now = RealTime()
   local held = holding_sling(lp)
   if held and not slingHeld then L.sling_select(slingSlide); slingSlide.lastT = now end   -- vanilla 0x8007ADB4
@@ -381,6 +391,7 @@ hook.Add("HUDPaint", "spikegmod_gadget_hud", function()
     cross.alive = nil
     return
   end
+  if victoryHidden(lp) then cross.lastT = nil return end
   local now = RealTime()
   local dt = cross.lastT and math.max(0, math.min(now - cross.lastT, 1)) or 0
   cross.lastT = now

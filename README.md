@@ -46,8 +46,14 @@ from **your own** Ape Escape disc image. Nothing in this repository or its relea
   dash zones, live positions (1st / 2nd / 3rd ...), a 3D arrow above Spike pointing at the next checkpoint (it tilts
   when the checkpoint is higher or lower), the game's 3-2-1 START! countdown and the **Jake Race** music. The host
   sets the course length, checkpoints, rings and which gadgets are allowed. Race menu: F1, `!race` or `sr_menu`.
-- **Victory sequence**: the winner of a race or a Monkey Hunt round plays the game's stage-clear victory: the pose,
-  the stage-clear jingle and the gold / blue / pink sparkle (`spike_victory_jingle 0` mutes the jingle).
+- **Capture**: a netted monkey struggles in the net for a moment before it warps away, while the game's capture
+  camera circles you (only your view; only the catching player is held still, nothing else pauses).
+- **Victory sequence**: the winner of a race or a Monkey Hunt round plays the game's stage-clear victory: the zoom in
+  on Spike, the pose, the stage-clear jingle, the gold / blue / pink sparkle, then the jump, double jump and warp-out.
+  Your own HUD and music step aside for it (the music starts again when you are back). `spike_capture_cam 0` turns
+  the capture and victory cameras off (also in Utilities > Spike > Options and the gamemodes' F1 menus);
+  `spike_victory_jingle 0` mutes the jingle. `spike_victory` (host) plays it on yourself: press triangle, circle,
+  square or cross (keys 1-4) to come back.
 - **Music player**: Ape Escape's songs (40 level and menu songs, plus the music of 7 movies such as the opening,
   title and endings), rendered from **your own disc** at build time. Each player picks what he hears and only he hears it: one
   song, Shuffle or Off (default), with its own volume. Spawn menu > Utilities > Spike > Music; in Monkey Hunt F1 >
@@ -206,7 +212,8 @@ Your own settings (client; saved):
 | `spike_music` | 0 | Ape Escape music only you hear: 0 = off, a track id (`spike_music_list`), or `shuffle`. Easiest: spawn menu > Utilities > Spike > Music (Monkey Hunt: F1 > Music). Not in the original game as a choice: the songs are the game's own |
 | `spike_music_volume` | 0.5 | Music volume 0-1, separate from the game volume |
 | `spike_music_chosen` | 0 | Set to 1 by the music menus once you pick anything yourself; while 0, a gamemode may play its default song (Spike Race: Jake Race) |
-| `spike_victory_jingle` | 1 | Play the stage-clear jingle when someone wins (pauses your music) |
+| `spike_victory_jingle` | 1 | Play the stage-clear jingle when someone wins (pauses your music; your own win stops it until you are back) |
+| `spike_capture_cam` | 1 | The game's scripted capture and victory cameras (only your view; 0 = your normal camera) |
 | `spike_kb_gait` | 2 | Keyboard gaits: 2 = keys jog, Shift runs, Alt walks; 1 / 0 other layouts |
 | `spike_kb_walk_m`, `spike_kb_jog_m` | 40, 100 | Stick strength used for walking / jogging on keys (vanilla ranges 1-70 / 71-124) |
 | `spike_input` | auto | Gadget controls: auto, pad, mouse, module |

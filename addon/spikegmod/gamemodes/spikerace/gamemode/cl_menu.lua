@@ -97,6 +97,12 @@ function SR.OpenMenu()
     label("The Spike music player is not loaded.")
   end
 
+  -- [helper/capture] your own view only (client convar spike_capture_cam, default on = Ape Escape; [helper/victorycam]: also the victory cameras)
+  local capCam = scroll:Add("DCheckBoxLabel")
+  capCam:Dock(TOP) capCam:DockMargin(8, 8, 4, 2)
+  capCam:SetText("Capture + victory cameras (Ape Escape's scripted views when you catch a monkey or win; only your view)")
+  capCam:SetConVar("spike_capture_cam")
+
   -- navmesh notice
   if cl.nav == false then
     label("This map has no navmesh. Races still work: the course follows traced paths around the spawn points and "

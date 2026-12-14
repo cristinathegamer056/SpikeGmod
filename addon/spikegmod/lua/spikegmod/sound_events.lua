@@ -339,6 +339,25 @@ end
 
 M.LAND_MIN_AIR = 0.1   -- GUESS: seconds off the ground before a landing sound (no sound on stairs/bumps)
 
+local function stopSpin(tr)
+  if tr and tr.spinHum then tr.spinHum:Stop(); tr.spinHum = nil end
+end
+M.StopSpin = stopSpin
+function M.ClubSpinThink(ply, tr, opts, muted)
+  local CS = SpikeGmod.ClubSpin
+  if not (CS and ply.GetNWString) then return end
+  tr.spin = tr.spin or CS.newSound()
+  local voice, hum = CS.soundStep(tr.spin, ply:GetNWString("SpikeSwingSeq", ""))
+  if voice and not muted then M.Play(CS.VOICE, opts) end
+  if hum and not muted then
+    if tr.spinHum and tr.spinHum.self2d ~= opts.self2d then stopSpin(tr) end
+    if not tr.spinHum then tr.spinHum = M.LoopStart(CS.HUM, {ent = ply, self2d = opts.self2d}) end
+    if tr.spinHum then tr.spinHum:Update() end
+  else
+    stopSpin(tr)
+  end
+end
+
 local function spikeThink(ply, now)
   local tr = tracks[ply]
   if not tr then tr = {anim = L.newTrack(), onGround = true, airSince = nil, wep = nil}; tracks[ply] = tr end
@@ -351,7 +370,17 @@ local function spikeThink(ply, now)
   local cls = IsValid(w) and w:GetClass() or nil
   local evs = L.eventsFor(M.data.anim_events, name, GADGET[cls])
   local fired = L.step(tr.anim, name, ply:GetCycle(), ply:SequenceDuration(seq), evs, seqLoops(ply, seq))
-  for _, snd in ipairs(fired) do M.Play(snd, opts) end
+  -- Stage-clear exit (idle, jump, double jump, warp): vanilla plays no jump sound or voice there (user, vanilla
+  -- observation 2026-12-14; the exit sets the anims from 0x80061250, not the jump action). The track still steps,
+  -- so nothing fires late.
+  local VI = SpikeGmod.Victory
+  local muted = VI and VI.Holding and VI.Holding(ply)
+  if not muted then for _, snd in ipairs(fired) do M.Play(snd, opts) end end
+  -- [helper/clubspin] the club spin (core/club_spin.lua, docs/clubspin.md): Spike's grunt 132 once per spin start
+  -- (EXE 0x80066744, action 18 of the rows into club anims 138 / 139) and SE 61 looped while the club anim is 138..141
+  -- (EXE 0x8009A9C8 / 0x8009A9FC). Both MEASURED. From the swing sequence every client sees (SpikeSwingSeq): every
+  -- player's spin is heard by all, 2-D for the spinner himself, 3-D for the others (as Spike's other sounds).
+  M.ClubSpinThink(ply, tr, opts, muted)
   -- gadget to gadget switch (MEASURED: 36; the first take-out is silent)
   if cls ~= tr.wep then
     if tr.wep and GADGET[tr.wep] and GADGET[cls] then M.Play("spike_gadget_switch", opts) end
@@ -394,7 +423,10 @@ hook.Add("Think", "spikegmod_sound_events", function()
   if not M.data then return end
   local now = CurTime()
   for _, ply in ipairs(player.GetAll()) do
-    if ply:Alive() and SpikeGmod.IsSpike(ply) then spikeThink(ply, now) else tracks[ply] = nil end
+    if ply:Alive() and SpikeGmod.IsSpike(ply) then spikeThink(ply, now) else stopSpin(tracks[ply]); tracks[ply] = nil end
+  end
+  for ply, tr in pairs(tracks) do   -- [helper/clubspin] a player gone mid-spin: his hum stops
+    if not IsValid(ply) then stopSpin(tr); tracks[ply] = nil end
   end
   for _, ent in ipairs(ents.FindByClass("spike_monkey*")) do
     if not (ent.GetCaught and ent:GetCaught()) then monkeyThink(ent) end

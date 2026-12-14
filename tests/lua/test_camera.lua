@@ -360,7 +360,7 @@ local function loadGlue()
   local G = {hooks = {}, cmds = {}, keys = {}, t = 0}
   local saved = {}
   local names = {"SpikeGmod", "CreateClientConVar", "Vector", "Angle", "LerpVector", "MASK_SOLID_BRUSHONLY", "util",
-    "RealTime", "hook", "concommand", "gui", "vgui", "input", "LocalPlayer", "IsValid", "OBS_MODE_NONE",
+    "RealTime", "CurTime", "hook", "concommand", "gui", "vgui", "input", "LocalPlayer", "IsValid", "OBS_MODE_NONE",
     "MOVETYPE_NOCLIP", "MOVETYPE_WALK", "IN_JUMP", "IN_DUCK", "IN_ATTACK", "IN_ATTACK2", "IN_FORWARD", "IN_BACK",
     "IN_MOVELEFT", "IN_MOVERIGHT", "bit", "GetConVarNumber", "SpikeGmodTB"}
   for _, k in ipairs(names) do saved[k] = _G[k] end
@@ -384,6 +384,7 @@ local function loadGlue()
     TraceHull = function() return {Hit = false} end,
   }
   RealTime = function() return G.t end
+  CurTime = function() return G.t end
   hook = {Add = function(ev, id, fn) G.hooks[ev] = fn end}
   concommand = {Add = function(n, fn) G.cmds[n] = fn end}
   gui = {IsGameUIVisible = function() return false end, IsConsoleVisible = function() return false end}
@@ -721,6 +722,104 @@ function T.test_glue_dead_spike_keeps_vanilla_camera_on_corpse()
     assert(G.mod.S.rig ~= rig, "re-init at the respawn")
     near(view.origin.x, 1000, 30, "camera at the new spot")
     SpikeGmod.Death = nil
+  end)
+end
+
+function T.test_club_spin_keeps_the_camera_still()
+  -- [s12] MEASURED (helper/capture, research copy, Stun Club spun in place for ~4 s, left stick idle): the rig yaw stays
+  -- 3072 every spin tick while the behind yaw follows the spinning facing; the still counter is zeroed each tick
+  -- (EXE 0x80048EF8, pad word 0x800E54A0 != 0), so the 18-tick recenter never starts. Released: it counts again.
+  local function run(spin)
+    local st = rest()
+    local yaws = {}
+    for k = 1, 130 do
+      local a = k * 341 * 2 * math.pi / 4096                -- 30 deg a tick (core/swing.lua SPIN_RATE)
+      C.step(st, inp({face = {x = math.floor(4096 * math.sin(a)), z = math.floor(4096 * math.cos(a))}, spin = spin}))
+      yaws[k] = st.yaw
+    end
+    return st, yaws
+  end
+  local st, yaws = run(true)
+  for k = 1, 130 do eq(yaws[k], 3072, "yaw on spin tick " .. k) end
+  eq(st.still, 0, "still counter zeroed while spinning")
+  local _, free = run(false)
+  local moved = false
+  for k = 1, 130 do moved = moved or free[k] ~= 3072 end
+  assert(moved, "without the spin flag the recenter chases the facing (the old port bug)")
+end
+
+-- [helper/victorycam] the victory cameras on the winner's own view (camera.lua VictoryTick, core/capture.lua).
+function T.test_glue_victory_camera_own_view_cut_and_back()
+  withGlue(function(G)
+    SpikeGmod.CaptureCore = dofile("addon/spikegmod/lua/spikegmod/core/capture.lua")
+    local start, alive = 0, true
+    SpikeGmod.Victory = {Start0 = function() return start end,
+      Phase = function() if start > 0 and alive then return {} end end,
+      Tick = function() if start > 0 then return math.floor((G.t - start) * 30 + 1e-6) end end}
+    local view
+    local function run(a, b) for i = a, b do G.t = i / 60; view = G.hooks.CalcView(G.ply, V(), {}, 75) end end
+    run(1, 200)
+    local follow = view.origin
+    near(follow.y, -211.5, 4, "follow view behind Spike (he faces +y)")
+    start = G.t + 1e-4
+    run(201, 201 + 2 * 15)                                     -- v ~15: last_monkey_get moves in toward Spike
+    assert(G.mod.VictoryCam(), "running")
+    assert(view.origin.y > follow.y + 60, "moved in: " .. view.origin.y)
+    run(232, 201 + 2 * 21)                                     -- v 20: the cut in front of Spike (+y)
+    assert(view.origin.y > 40 and view.origin.y < 90, "in front of Spike: " .. view.origin.y)
+    run(244, 201 + 2 * 40)                                     -- pulled back ~664 PSX = ~166 u
+    assert(view.origin.y > 200 and view.origin.y < 225, "pulled back: " .. view.origin.y)
+    local z40 = view.origin.z
+    run(282, 201 + 2 * 100)                                    -- the climb from v 64: 6 PSX a tick
+    assert(view.origin.z > z40 + 40, "climbing: " .. view.origin.z)
+    G.cmds.spike_cam_look()
+    run(402, 404)
+    assert(G.mod.S.look == nil, "no look view while it runs")
+    start = 0                                                  -- the victory ends (respawn): back to the follow view
+    run(405, 410)
+    assert(not G.mod.VictoryCam())
+    assert(view.origin.y < -150, "follow view again: " .. view.origin.y)
+    -- switched off: a new victory leaves the view alone
+    G.cv.spike_capture_cam.v = "0"
+    start = G.t + 1e-4
+    run(411, 460)
+    assert(not G.mod.VictoryCam() and view.origin.y < -150, "off: follow view")
+    G.cv.spike_capture_cam.v = "1"
+    run(461, 470)
+    assert(not G.mod.VictoryCam(), "a victory declined at its start stays off")
+    SpikeGmod.Victory, SpikeGmod.CaptureCore = nil, nil
+  end)
+end
+
+-- [s12] user: the victory zoom-in looked choppy. The rig steps on the victory clock (CurTime), the frame blend ran on the
+-- camera's own tick clock: out of phase, some frames held and some jumped two steps. Now it blends on the victory clock.
+function T.test_glue_victory_camera_zoom_is_smooth_out_of_phase()
+  withGlue(function(G)
+    SpikeGmod.CaptureCore = dofile("addon/spikegmod/lua/spikegmod/core/capture.lua")
+    local start = 0
+    SpikeGmod.Victory = {Start0 = function() return start end,
+      Phase = function() if start > 0 then return {} end end,
+      Tick = function() if start > 0 then return math.floor((G.t - start) * 30 + 1e-6) end end}
+    local F = 144
+    for i = 1, 3 * F do G.t = i / F; G.hooks.CalcView(G.ply, V(), {}, 75) end
+    start = G.t + 0.5 / 30 + 0.003                           -- half a tick out of the camera's phase
+    local ys = {}
+    for i = 3 * F + 1, 3 * F + math.floor(0.62 * F) do
+      G.t = i / F
+      local v = G.hooks.CalcView(G.ply, V(), {}, 75)
+      if G.t > start + 3 / 30 and G.t < start + 18 / 30 then ys[#ys + 1] = v.origin.y end
+    end
+    local lo, hi = math.huge, 0
+    for i = 2, #ys do local d = ys[i] - ys[i - 1]; lo = math.min(lo, d); hi = math.max(hi, d) end
+    -- vanilla's move speeds up in steps (op 18; MEASURED in GMod s12: +40..80 % every 3 ticks, seen as hitches at
+    -- 144 fps): the 3-tick path average makes each frame's step grow at most a little on the last one, never a held
+    -- frame (0) or a doubled one (the old out-of-phase blend: 0.47 .. 2.4 within the same ticks)
+    assert(#ys > 60, "frames sampled")
+    for k = 3, #ys do
+      local d0, d1 = ys[k - 1] - ys[k - 2], ys[k] - ys[k - 1]
+      assert(d1 > 0 and d1 >= d0 - 0.01 and d1 <= d0 + 0.07, string.format("frame %d: step %.3f after %.3f", k, d1, d0))
+    end
+    SpikeGmod.Victory, SpikeGmod.CaptureCore = nil, nil
   end)
 end
 

@@ -147,6 +147,7 @@ class TestCompileGadgets(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t, open_disc(DISC) as disc:
             src = os.path.join(t, 'src'); names = G.export_gadgets(disc, src); d = disc.entry(8)
             for which in names:
+                if which in (G.NET_SWAY, G.NET_CAPTURE): continue   # [helper/netsway] skinned: TestNetSway / TestNetCapture
                 res = compile_qc(os.path.join(src, which + '.qc'), STUDIOMDL, os.path.join(t, 'work_' + which))
                 mdl = os.path.join(res, which + '.mdl')
                 self.assertTrue(os.path.exists(mdl[:-4] + '.phy'), which + ' has no collision model')
@@ -467,3 +468,122 @@ class TestNetModulation(unittest.TestCase):
             self.assertNotIn('VertexLitGeneric', vmt)
         self.assertFalse(G.is_modulated('gadget_p003e_c7f3b_add')); self.assertFalse(G.is_modulated('club_colours'))
         self.assertEqual(G.MODULATE_PARTS, {'net'})      # other gadgets keep their look (listed in NOTES for later)
+
+
+@unittest.skipUnless(DISC and os.path.exists(STUDIOMDL), 'SPIKE_DISC unset or studiomdl copy missing')
+class TestNetSway(unittest.TestCase):
+    """[helper/netsway] net_sway.mdl = the held net with 3 bones (handle, bag, tip) so the Lua can sway the bag
+    (core/net_sway.lua, vanilla EXE 0x80098FEC). Its rest pose must be today's net exactly."""
+    @classmethod
+    def setUpClass(cls):
+        from builder import gadgetmodels as G
+        from builder.compile import compile_qc
+        from builder.disc import open_disc
+        cls.tmp = tempfile.TemporaryDirectory(); t = cls.tmp.name
+        with open_disc(DISC) as disc:
+            cls.names = G.export_gadgets(disc, os.path.join(t, 'src')); cls.d = disc.entry(8)
+        cls.mdl = {w: os.path.join(compile_qc(os.path.join(t, 'src', w + '.qc'), STUDIOMDL, os.path.join(t, 'work_' + w)),
+                                   w + '.mdl') for w in (G.NET_SWAY, 'net')}
+
+    @classmethod
+    def tearDownClass(cls): cls.tmp.cleanup()
+
+    def bones(self):
+        with open(self.mdl['net_sway'], 'rb') as f: hd = f.read()
+        nb, bi = struct.unpack_from('<ii', hd, 156); out = []
+        for i in range(nb):
+            o = bi + i * 216
+            P = np.array(struct.unpack_from('<12f', hd, o + 96)).reshape(3, 4)       # poseToBone
+            Rb = P[:, :3].T; out.append((struct.unpack_from('<i', hd, o + 4)[0], Rb, -Rb @ P[:, 3]))
+        return out
+
+    def test_three_bones_at_the_vanilla_offsets(self):
+        from builder import gadgetmodels as G, mdlread as R
+        from builder.apeexport import C
+        self.assertIn(G.NET_SWAY, self.names)
+        self.assertEqual(R.bone_names(self.mdl['net_sway']), ['net_handle', 'net_bag', 'net_tip'])
+        (p0, R0, t0), (p1, R1, t1), (p2, R2, t2) = self.bones()
+        self.assertEqual((p0, p1, p2), (-1, 0, 1))
+        self.assertTrue(np.allclose(R0, np.eye(3), atol=1e-5) and np.allclose(t0, 0, atol=1e-5))
+        # bag = C . [Rz(180) | (24, 184, 0)] . C^T x 0.25, tip = bag . [I | (96, 0, 0)] (EXE 0x800991A8.., 0x80099254..)
+        W = G.net_pose()
+        for (Rw, tw), Rb, tb in ((W[1], R1, t1), (W[2], R2, t2)):
+            self.assertTrue(np.allclose(Rb, C @ Rw @ C.T, atol=1e-5), Rb)
+            self.assertTrue(np.allclose(tb, C @ tw * 0.25, atol=1e-4), tb)
+        self.assertTrue(np.allclose(t1, [6, 0, -46], atol=1e-4) and np.allclose(t2, [-18, 0, -46], atol=1e-4))
+
+    def test_lua_core_uses_the_same_offsets(self):
+        import re
+        from builder import gadgetmodels as G
+        with open(os.path.join(os.path.dirname(__file__), '..', '..', 'addon', 'spikegmod', 'lua', 'spikegmod', 'core',
+                               'net_sway.lua')) as f: src = f.read()
+        for name, want in (('BAG', G.NET_BAG), ('TIP', G.NET_TIP)):
+            m = re.search(r'M\.' + name + r' = \{([^}]*)\}', src)
+            self.assertEqual(tuple(int(x) for x in m.group(1).split(',')), tuple(want), name)
+
+    def test_rest_pose_is_todays_net(self):
+        """Every vertex where net.mdl has it (the hand-frame mesh C . v . 0.25), skinned to its own bone."""
+        from builder import gadgetmodels as G, mdlread as R
+        from builder.apeexport import C
+        pos, bone = R.vvd_lods(self.mdl['net_sway'][:-4] + '.vvd')[0]
+        old, _ = R.vvd_lods(self.mdl['net'][:-4] + '.vvd')[0]
+        want = (G.net_parts(self.d)[0][2] @ C.T) * 0.25
+        vb = G.net_vbones(self.d)['net']
+        self.assertLess(max(np.abs(want - p).max(1).min() for p in pos), 0.001)
+        self.assertLess(max(np.abs(pos - w).max(1).min() for w in want), 0.001)   # every source vertex is there
+        for p, b in zip(pos, bone):          # its bone = the source vertex's (any of them where several coincide)
+            same = np.abs(want - p).max(1) < 0.001
+            self.assertIn(b, set(vb[same].tolist()), p)
+        self.assertEqual(sorted(set(vb.tolist())), [0, 1, 2])
+        # same point set as the static net.mdl (today's held net)
+        self.assertLess(max(np.abs(old - p).max(1).min() for p in pos), 0.001)
+        self.assertLess(max(np.abs(pos - p).max(1).min() for p in old), 0.001)
+
+    def test_idle_sequence_is_the_bind_pose(self):
+        """studiomdl turns a sequence's root +90 yaw; the idle SMD pre-turns it back, so no bone moves in '@idle'
+        (the default pose, before the Lua sets the bones, is the rest pose)."""
+        with open(self.mdl['net_sway'], 'rb') as f: d = f.read()
+        nanim, ai = struct.unpack_from('<ii', d, 180)
+        self.assertEqual(nanim, 1)
+        p = ai + struct.unpack_from('<i', d, ai + 56)[0]
+        self.assertEqual(struct.unpack_from('<B', d, p)[0], 255)                 # no animated bone at all
+
+
+@unittest.skipUnless(DISC and os.path.exists(STUDIOMDL), 'SPIKE_DISC unset or studiomdl copy missing')
+class TestNetCapture(unittest.TestCase):
+    """[helper/capture] net_capture.mdl = the rigid menu net (EXE 0x8007BD38 draws item 1 during a capture) with a bone
+    per pinned vertex (table 0x800B2140), so the Lua can pin the bag onto the struggling monkey."""
+    @classmethod
+    def setUpClass(cls):
+        from builder import gadgetmodels as G
+        from builder.compile import compile_qc
+        from builder.disc import open_disc
+        cls.tmp = tempfile.TemporaryDirectory(); t = cls.tmp.name
+        with open_disc(DISC) as disc:
+            cls.names = G.export_gadgets(disc, os.path.join(t, 'src')); cls.d = disc.entry(8)
+        cls.mdl = os.path.join(compile_qc(os.path.join(t, 'src', G.NET_CAPTURE + '.qc'), STUDIOMDL,
+                                          os.path.join(t, 'work')), G.NET_CAPTURE + '.mdl')
+
+    @classmethod
+    def tearDownClass(cls): cls.tmp.cleanup()
+
+    def test_bones_and_pin_vertices(self):
+        from builder import gadgetmodels as G, mdlread as R
+        from builder.apeexport import C
+        self.assertIn(G.NET_CAPTURE, self.names)
+        self.assertEqual(R.bone_names(self.mdl), ['net_handle'] + ['net_pin%d' % i for i in range(1, 7)])
+        pos, bone = R.vvd_lods(self.mdl[:-4] + '.vvd')[0]
+        V = (G.net_capture_parts(self.d)[0][2] @ C.T) * 0.25
+        self.assertLess(max(np.abs(V - p).max(1).min() for p in pos), 0.001)      # item 1's rest positions
+        for i, k in enumerate(G.NET_CAPTURE_PINS):                                  # each pin vertex on its own bone
+            on = [b for p, b in zip(pos, bone) if np.abs(p - V[k]).max() < 0.001]
+            self.assertTrue(on and all(b == i + 1 for b in on), (k, on))
+        self.assertEqual(sum(1 for b in bone if b != 0), sum(1 for p in pos if any(np.abs(p - V[k]).max() < 0.001 for k in G.NET_CAPTURE_PINS)))
+
+    def test_lua_core_has_the_same_pins(self):
+        import re
+        from builder import gadgetmodels as G
+        with open(os.path.join(os.path.dirname(__file__), '..', '..', 'addon', 'spikegmod', 'lua', 'spikegmod', 'core',
+                               'capture.lua')) as f: src = f.read()
+        got = tuple(int(v) for v in re.findall(r'\{bone = \d+, vert = (\d+)', src))
+        self.assertEqual(got, G.NET_CAPTURE_PINS)

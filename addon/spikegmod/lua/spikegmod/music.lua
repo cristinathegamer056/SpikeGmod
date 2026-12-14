@@ -29,8 +29,23 @@ function M.Stop()
   M.chan = nil
 end
 
+-- [s12] user: your own victory stops your music; it starts again from the top when Spike comes back (victory.lua).
+-- While held nothing plays (a gamemode's start, a shuffle step, the end of a jingle); the jingle itself still plays.
+M.held = false
+function M.Hold()
+  if M.held then return end
+  M.held = true
+  M.Stop()
+end
+function M.Release()
+  if not M.held then return end
+  M.held = false
+  M.Apply()
+end
+
 local function play(act)
   M.Stop()
+  if M.held then return end
   if not act or not act.play then return end
   local token = M.token
   sound.PlayFile(act.play, "noblock", function(ch, errId, errName)
@@ -112,6 +127,7 @@ end
 
 -- Polled: a non-looping file that stopped -> the next file (intro -> loop, shuffle -> next song).
 function M.Think()
+  if M.held and not M.jingle then return end
   if M.jingle then                                      -- [helper/victory] the song waits for the jingle
     if not M.JinglePlaying() then M.JingleEnd() end
     return
@@ -208,6 +224,12 @@ hook.Add("PopulateToolMenu", "spikegmod_music", function()
     panel:ClearControls()
     M.BuildPanel(panel, function(p) panel:AddItem(p) end)
     if SpikeGmod.UISound then SpikeGmod.UISound.Attach(panel) end   -- [helper/uisounds] vanilla menu sounds
+  end)
+  -- [helper/capture] Spike's view options (client convars: each player his own)
+  spawnmenu.AddToolMenuOption("Utilities", "Spike", "spikegmod_options", "Options", "", "", function(panel)
+    panel:ClearControls()
+    panel:CheckBox("Capture + victory cameras (Ape Escape's scripted views when you catch a monkey or win; only your view)",
+      "spike_capture_cam")
   end)
 end)
 

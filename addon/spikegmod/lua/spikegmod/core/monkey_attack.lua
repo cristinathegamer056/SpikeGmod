@@ -152,7 +152,7 @@ end
 --   g1:      tick % 5 == 0 and in range -> one missile, +0x222 - 1 (0x80033DF0)
 --   g4:      anim frame == first + 10 and in range -> one rock, +0x222 - 1 (0x800343B0)
 --   g7:      in range: anim frame offset 3 or 7 -> a bump blast (kind 3); every anim end +0x222 - 1; at 0 -> the hit
---            blast (kind 4)
+--            blast (kind 4) on the next tick (MEASURED, helper/monkeyhit)
 -- At an anim end with +0x222 > 0 the anim plays again; at 0 the monkey flees (0x8003F0BC -> 0x800378C0).
 -- Out of range a gun / missile / throw attack just keeps replaying its anim (vanilla); CHOICE: we give up after
 -- MAX_IDLE_TICKS so a monkey cannot stand forever when Spike walks away.
@@ -304,6 +304,15 @@ function M.tick(st, groups, mon, spike, distPSX, spikeVel)
     return ev, a.idle >= M.MAX_IDLE_TICKS
   end
   if g == 7 then
+    -- [helper/monkeyhit] MEASURED (research copy slot 7, write traces t3 / t4, docs/monkeyhit.md): the third anim's
+    -- end is seen one tick after its frame 7 (the frame wraps to 0 with +0x222 = 0), and the kind-4 blast and the
+    -- flee start come on that tick: Spike's knockdown lands one tick after the last bump, the monkey stands 25 ticks.
+    -- Before, the blast came on the frame-7 tick together with the last bump and the player's one-contact-per-tick
+    -- queue (spikegmod/reactions.lua) dropped the knockdown.
+    if a.final then
+      ev[#ev + 1] = {kind = "pulse", hit = true}                       -- kind 4 (0x8003EBCC)
+      return ev, true
+    end
     if a.tick == 1 then ev[#ev + 1] = {kind = "voice"} end              -- pickA, EXE 0x80037348
     if inRange and (a.frame == spec.pulses[1] or a.frame == spec.pulses[2]) then
       ev[#ev + 1] = {kind = "pulse", hit = false}
@@ -313,10 +322,7 @@ function M.tick(st, groups, mon, spike, distPSX, spikeVel)
     if a.frame >= spec.loop then
       a.frame = 0
       a.left = a.left - 1
-      if a.left <= 0 then
-        ev[#ev + 1] = {kind = "pulse", hit = true}                     -- kind 4 (0x8003EBCC)
-        return ev, true
-      end
+      if a.left <= 0 then a.final = true end                          -- the blast on the next tick (MEASURED)
     end
     return ev, false
   end

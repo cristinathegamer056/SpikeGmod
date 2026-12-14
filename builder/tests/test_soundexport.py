@@ -230,6 +230,18 @@ class TestDisc(unittest.TestCase):
             self.assertEqual((m['id'], m['kind'], m['loop'], m['rate'], m['channels']), (i, 'raw', True, rate, 1), n)
             self.assertEqual(m['loop_start'], 56, n)
 
+    def test_club_spin_hum(self):
+        # helper/clubspin (docs/clubspin.md): SE 61 = one key, one looped tone -> raw looped sample; MEASURED in the
+        # research copy: key-on pitch 0x2E6 (= 7989 Hz) and volume registers 0xE54 on both sides
+        m = self.by['club_spin']
+        self.assertEqual((m['id'], m['kind'], m['loop'], m['channels'], m['rate']), (61, 'raw', True, 1, 7989))
+        self.assertEqual(m['vol_regs'], [0xE54, 0xE54])
+        self.assertEqual(round(m['rate'] * 4096 / 44100), 0x2E6)
+        self.assertTrue(m['loop_file'].endswith('club/spin_loop.wav'))
+        # the grunt 132 (pitch 0x4B8 = 13006 Hz, volume 0x2200 MEASURED at the spin start) is the existing row
+        v = self.by['spike_voice_132']
+        self.assertEqual((v['rate'], v['vol_regs']), (13006, [0x2200, 0x2200]))
+
     def test_rccar_sounds(self):
         # helper/rccar (docs/rccar.md): the motor 22 is a looped raw sample (pitched by the car's speed), the rest one-shots
         m = self.by['rccar_motor']

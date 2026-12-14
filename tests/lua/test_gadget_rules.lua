@@ -44,7 +44,13 @@ end
 function T.test_club_stuns_net_catches()
   assert(G.on_club(monkey()) == "stun" and G.on_net(monkey()) == "catch")
   assert(G.on_club({}) == nil and G.on_net({}) == nil)
-  assert(G.STUN_TIME == 5 and G.SPAWN_PROTECT == 3)
+  assert(G.SPAWN_PROTECT == 3)
+  -- [s12] user: a stunned player gets back up once the fall is over: the stun lasts the knock-down chain + get-up
+  local A = dofile("addon/spikegmod/lua/spikegmod/core/anim_state.lua")
+  local f = 0
+  for _, name in ipairs(A.KNOCKDOWN) do f = f + A.FRAMES[name] end
+  f = f + A.FRAMES.knockdown_getup
+  assert(math.abs(G.STUN_TIME - f / 30) < 1e-9, "stun = the fall and the get-up: " .. G.STUN_TIME .. " vs " .. f / 30)
   -- broad-phase radii from the vanilla spheres: club 50 + 36 + 16, net 64 + 36 + 16
   assert(G.REACH_CLUB == 102 and G.REACH_NET == 116)
 end

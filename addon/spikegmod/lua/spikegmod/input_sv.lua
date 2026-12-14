@@ -143,9 +143,38 @@ local function logTick(r, sw)
   return last
 end
 
+-- [helper/monkeyhit] Spike in a reaction state (core/controls.lua M.REACTION: hurt, knockdown, trip, hard landing...)
+-- has no gadget anim (MEASURED: the bump replaced the net swing 128 within the tick): the running club / net /
+-- slingback swing (spin and pull included) and the punch are dropped, so no hit test runs and nothing is caught
+-- while he is held. A push made meanwhile waits (GateStart's pending rule) and starts the swing once he is free, as
+-- vanilla did on the tick anim 0 came back. Radar: its own allowed check (0x8007CA48). Hoop / flyer / RC car: not
+-- touched (GUESS: not measured).
+function IN.ReactionCancel(ply, r)
+  local st = SpikeGmod.Movement and SpikeGmod.Movement.State and SpikeGmod.Movement.State(ply)
+  local C = SpikeGmod.Controls
+  if not (st and C and C.reacting and C.reacting(st.anim)) then return false end
+  local cancelled = false
+  if r.sw and r.sw.phase ~= "idle" then
+    local push = r.push
+    IN.Reset(ply)
+    if push then r.pending = true end
+    cancelled = true
+  end
+  if r.punch and r.punch.anim then IN.PunchClear(ply, r); cancelled = true end
+  return cancelled
+end
+
 local function tickPlayer(ply)
   local r = rec(ply)
+  -- [helper/capture] the capture freezes the catcher (vanilla mode 8 does not run Spike's update): the gadget state
+  -- is paused, not reset (the swing goes on where it was); pushes made meanwhile are dropped (no input: GUESS-strong)
+  if SpikeGmod.Capture and (SpikeGmod.Capture.Frozen or SpikeGmod.Capture.Locked)(ply) then
+    if r.inj then injTick(ply, r) end
+    r.push, r.backPush, r.flick = false, false, false
+    return
+  end
   if r.inj then injTick(ply, r) end
+  IN.ReactionCancel(ply, r)                                -- [helper/monkeyhit] a hurt / knock ends the gadget anim
   if r.held and r.netTime > 0 and not r.inj and CurTime() - r.netTime > IN.STALE then r.held, r.spin = false, 0 end
   -- helper/flyer: the client sends while its activity changes; a silent client counts as a quiet stick (GUESS)
   if (r.act or 0) > 0 and r.netTime > 0 and not r.inj and CurTime() - r.netTime > IN.STALE then r.act = 0 end

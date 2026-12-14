@@ -1,7 +1,9 @@
 -- Pure gadget rules (no GMod globals). Loaded with include() in GMod.
 local M = {}
 
-M.STUN_TIME = 5        -- GUESS: seconds a stunned player stays frozen
+-- Seconds a stunned player stays frozen. USER CHOICE (s12; was a 5 s GUESS): he gets back up once the fall is over =
+-- Spike's knock-down chain (start 5 + air 1 + land 13 + lie 14 frames) + the get-up (15), at 30 fps (anim_state.lua).
+M.STUN_TIME = (5 + 1 + 13 + 14 + 15) / 30
 M.SPAWN_PROTECT = 3    -- GUESS: seconds of protection after any spawn
 M.STUN_IMMUNE = 2      -- GUESS: seconds a player is immune to the club after a stun ends
 -- CHOICE (no vanilla data: Spike's club never hits Spike): a spin hit on a player = a brief flinch, no freeze, then

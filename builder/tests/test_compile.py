@@ -48,7 +48,8 @@ class TestCompile(unittest.TestCase):
     def test_compile_spike(self): self._build('spike', 158)
     def test_compile_jake(self): self._build('jake', 158)    # helper/jake: Spike's 157 anims + ref
     def test_compile_monkeys(self):
-        for w, n in (('monkey', 48), ('monkey_snow', 54), ('monkey_suit', 48)): self._build(w, n, seqs=('swim',))
+        # [helper/capture] +1: capture_struggle (the vanilla struggle in the net, entry 8 +0x30AD8)
+        for w, n in (('monkey', 49), ('monkey_snow', 55), ('monkey_suit', 49)): self._build(w, n, seqs=('swim', 'capture_struggle'))
 
     def test_compile_gadgets_have_physics(self):
         from builder import gadgets

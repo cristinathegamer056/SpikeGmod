@@ -108,7 +108,7 @@ local function glue(world)
   return MP, hooks["FinishMove/spikegmod_monkey_push"]
 end
 local function monkey(x, y, z, caught)
-  return {GetPos = function() return vec(x, y, z) end, GetCaught = function() return caught or false end}
+  return {SpikeMonkey = true, GetPos = function() return vec(x, y, z) end, GetCaught = function() return caught or false end}
 end
 local function player(mt)
   return {Alive = function() return true end, GetMoveType = function() return mt or 2 end,

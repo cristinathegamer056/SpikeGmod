@@ -222,6 +222,10 @@ local function bindPress(ply, bind, pressed, code)
   if not pressed or not SpikeGmod.GestureOn() then return end
   local n = tonumber(string.match(bind, "^slot(%d)$") or "")
   local menu = SpikeGmod.GadgetMenu
+  local V = SpikeGmod.Victory
+  if n and n >= 1 and n <= 4 and V and V.WaitingBack and V.WaitingBack(ply) then   -- [s12] keys 1-4: come back
+    RunConsoleCommand("spike_victory_back") return true
+  end
   if n and n >= 1 and n <= 4 and menu and menu.IsOpen() then menu.Press(ply, {["slot" .. (n - 1)] = true}) return true end
   if n and n >= 1 and n <= 4 and selectSlot(ply, n - 1) then return true end
   if bind == "+reload" and M.HoldingSling(ply) then M.SlingAmmo() return true end   -- keyboard R3 (slingback ammo)
@@ -301,7 +305,10 @@ local function oneSample(ply, n)
     local pr = Src.pressed(S.buttons, b)
     local menu = SpikeGmod.GadgetMenu
     local i = Controls.pickSlot(pr)
-    if menu and menu.IsOpen() then menu.Press(ply, pr)   -- Select menu: D-pad moves, a face button assigns
+    local V = SpikeGmod.Victory
+    if i and V and V.WaitingBack and V.WaitingBack(ply) then   -- [s12] spike_victory: a face button brings you back
+      RunConsoleCommand("spike_victory_back")
+    elseif menu and menu.IsOpen() then menu.Press(ply, pr)   -- Select menu: D-pad moves, a face button assigns
     elseif i then selectSlot(ply, i) end
     if pr.r3 and M.HoldingSling(ply) then M.SlingAmmo() end
     if pr.r3 and M.HoldingRCCar(ply) then M.RCCarPut() end      -- helper/rccar (EXE 0x8006328C)

@@ -12,7 +12,7 @@
 --            (0x8007B7EC): SetAnim(72) = the victory pose (75 frames, row 72 -> 72), velocity 0, game mode 9 (no
 --            control); CD-XA clip 0x39 = the stage-clear jingle (/STR/GOV2.STR channel 6, 6.9 s of sound); camera
 --            script 1 "stage_clear" (cut in front of Spike, then a pull back); counter 0x800B37E0 = 80.
---   tick 23: "stage_clear" command 22 3 (0x8004BA88): effect list 0x119 at Spike (0x800B4D88 = his pos, y - 128 PSX:
+--   tick 22: "stage_clear" command 22 3 (0x8004BA88): effect list 0x119 at Spike (0x800B4D88 = his pos, y - 128 PSX:
 --            gold, blue and pink sparks and puffs) and SetRumble(1, 180, 9).
 --   tick 20 + 83 = 103: request 0x14 (0x80095588 via the 0x800954C4 states 0 -> 2 (80 down) -> 4): game event 11 (the
 --            controls stay locked), SetAnim(0) idle and Spike+0xE0 |= 0x20 (the exit flag; the request's per-tick
@@ -35,7 +35,8 @@ M.TICK = 1 / 30
 M.ANIM = "victory"           -- GAME DATA anim 72 (builder/apeexport.py NAMES), 1 frame per tick (GUESS: mode 9's rate)
 M.ANIM_FRAMES = 75           -- GAME DATA range 1089..1163 (entry 8 ranges +0x2745C)
 M.ANIM_AT = 20               -- EXE camera script "last_monkey_get" (0x80102998): 18 3 x 6 + 18 2 = 20 ticks, then 22 2
-M.SPARKLE_AT = 23            -- EXE camera script "stage_clear" (0x801028D4): 16 (no wait), 18 3 -90 (3 ticks), then 22 3
+M.SPARKLE_AT = 22            -- EXE camera script "stage_clear" (0x801028D4): 16, 18 3 -90, then 22 3. MEASURED: tick 22
+                             -- (list 0x119 spawned then; reading the script alone gave 23)
 M.IDLE_AT = M.ANIM_AT + 83   -- EXE 0x8009546C / 0x800954C4: state 0 (1 tick), 2 (80 -> -1: 81 ticks), 4 (request 0x14)
                              -- GUESS +-1: the order of the controller tick and the camera script inside a frame
 -- The exit, in ticks after IDLE_AT (MEASURED: research copy, slot 9, the 0x20 flag written every tick, 3 runs; the
@@ -55,8 +56,28 @@ M.LENGTH = M.FX_AT + 16      -- EXE 0x80068B48: the exit effect runs 16 ticks; r
 M.GONE_SEQ = "double_jump"   -- the last anim (nobody sees it: hidden)
 M.BLUR_TICKS = 24            -- EXE 0x8004BC30: 0x800AF130 = 0x18, one frame less per drawn frame
 M.BLUR_ALPHA = 0.5           -- EXE 0x8004CFD4: tpage semi-transparency mode 0 = B / 2 + F / 2
+-- [s12] The afterimage's add alpha for a frame of dt seconds, keeping vanilla's fade (1 - BLUR_ALPHA of the old picture
+-- left per tick) at any frame rate (render only, CHOICE: vanilla adds once a 30 Hz tick).
+function M.blurAddAlpha(dt)
+  if not dt or dt <= 0 then return 0 end
+  return math.min(1, 1 - (1 - M.BLUR_ALPHA) ^ (dt / M.TICK))
+end
 M.CENTRE_UP = 128            -- EXE 0x80069C54: the effect centre 0x800B4D88 = Spike's pos, y - 0x80 (32 GMod units)
-M.SPARKLE_LIST = 0x119       -- EXE 0x8004BA88: 0x800698B8(0x119, 0x800B4D88)
+M.SPARKLE_LIST = 0x119       -- EXE 0x8004BA88: 0x800698B8(0x119, 0x800B4D88). MEASURED: spawned on tick 22 after the
+                             -- particle update (rgb still 0), first run on 23, first drawn on 24: the port does the same
+                             -- (CatchFx onAfter)
+-- [helper/victorysparkle] the pose's sparkle bursts (EXE 0x800629D4, in Spike's per-tick update, before the particle
+-- system; MEASURED in the research copy, docs/victory.md "The pose's sparkle bursts"): while anim 72 plays and its
+-- frame (+0x5C) % 5 == 0, effect list 0x103 at Spike's pos + (rsin(a) / 32, -rsin(a) / 32 - 128, rcos(a) / 32),
+-- a = 360 x the logic counter (0x800EC350; 4096 = a turn): a point running round a tilted circle (x and up together,
+-- 128 PSX each way; z 128 each way), 11.4 ticks a turn. 17 bursts (ticks 20, 25 .. 100); the last ones fade out by
+-- tick ~130, while he warps out.
+M.BURST_LIST = 0x103
+M.ANIM_FIRST = 1089          -- GAME DATA: anim 72's first frame (range table 0x8012A45C)
+M.BURST_EVERY = 5            -- EXE 0x800629E4: frame % 5 == 0 (0xCCCCCCCD / 4)
+M.BURST_TURN = 360           -- EXE 0x80062A30: counter x 3 x 15 x 8
+M.BURST_R = 32               -- EXE 0x80062A78: rsin / rcos >> 5 (rounded toward 0)
+M.POOL = 100                 -- EXE 0x80069548: the particle pool (shared with every other effect in vanilla)
 M.JINGLE = "sound/spikegmod/victory/stage_clear.ogg"   -- builder/music.py export_jingles (from the player's disc)
 M.JINGLE_SOUND = 6.88        -- MEASURED: sound until 6.88 s of the 7.73 s stream (GOV2 channel 6 decode)
 M.JINGLE_FILE = 7.73         -- GAME DATA: 145 sectors x 2016 samples / 37800 Hz
@@ -151,13 +172,38 @@ function M.exitSoundsAt(t)
   return S.exitSoundsAt(t)
 end
 
--- The sparkle effect: a CatchFx state whose timeline adds list 0x119 at SPARKLE_AT (tick 0 = the victory start, so
--- the effect object and the sequence share one clock). Step with M.step (one call per 30 Hz tick).
+-- Anim 72's frame at victory tick k (k in ANIM_AT .. IDLE_AT - 1), MEASURED: 1090 on tick 20 (SetAnim then the
+-- first advance), 1 a tick, 1163 -> 1089 (the 72 -> 72 loop row) on tick 94.
+function M.poseFrame(k)
+  return M.ANIM_FIRST + (k - M.ANIM_AT + 1) % M.ANIM_FRAMES
+end
+
+-- True on the ticks a burst spawns (20, 25 .. 100).
+function M.burstAt(k)
+  if k == nil or k < M.ANIM_AT or k >= M.IDLE_AT then return false end
+  return M.poseFrame(k) % M.BURST_EVERY == 0
+end
+
+-- The burst centre at tick k, PSX from the effect centre (Spike's pos, y - 128). The angle uses the victory tick k
+-- (CHOICE: vanilla's logic counter runs from the power-on, so its phase is arbitrary; k gives every client the same).
+function M.burstOffset(k)
+  local a = M.BURST_TURN * k * 2 * math.pi / 4096
+  local sn, cs = trunc(4096 * math.sin(a) / M.BURST_R), trunc(4096 * math.cos(a) / M.BURST_R)
+  return {sn, -sn, cs}
+end
+
+-- The sparkle effect: a CatchFx state whose timeline adds list 0x119 at the end of SPARKLE_AT and the pose's bursts
+-- (list 0x103) on M.burstAt ticks (tick 0 = the victory start, so the effect object and the sequence share one
+-- clock), in one pool of 100 like vanilla. Step with M.step (one call per 30 Hz tick).
 function M.new(seed)
   local st = F.new(seed)
-  st.ticks = M.SPARKLE_AT + 1
+  st.pool, st.slots, st.cursor = M.POOL, {}, 0   -- cursor start 0: CHOICE (vanilla: wherever it was)
+  st.ticks = M.IDLE_AT
   st.onTick = function(s, k)
-    if k == M.SPARKLE_AT then F.addList(s, M.SPARKLE_LIST) end
+    if M.burstAt(k) then F.addList(s, M.BURST_LIST, M.burstOffset(k)) end   -- Spike's update runs first
+  end
+  st.onAfter = function(s, k)
+    if k == M.SPARKLE_AT then F.addList(s, M.SPARKLE_LIST) end   -- after the particle update, as in vanilla
   end
   return st
 end

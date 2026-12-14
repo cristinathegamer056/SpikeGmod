@@ -179,6 +179,27 @@ function T.round_with_fallback_placement_counts_only_catches_and_ends_early()
   end)
 end
 
+function T.last_caught_monkey_stays_for_its_struggle()
+  -- [s12] user: the last monkey of a round showed no struggle. ENT:Catch keeps a caught monkey 0.5 s (hidden) so each
+  -- client can copy it into the net (spike_monkey.lua CATCH_REMOVE_DELAY); the round end removed it at once. Now the
+  -- round-end cleanup leaves caught monkeys to remove themselves; the uncaught ones still go.
+  with(function(W)
+    local host = W.newPlayer("Host", {lsh = true})
+    W.cvars.mh_count = "2"
+    W.cmds.mh_start(host, nil, {})
+    W.run(3.1)
+    local mons = {}
+    for e in pairs(W.MH.Monkeys) do mons[#mons + 1] = e end
+    W.catch(mons[1], host)
+    local last = mons[2]
+    last.caught = true                                    -- as ENT:Catch: caught, not removed yet
+    W.hooks.SpikeMonkeyCaught.monkeyhunt_count(last, host)
+    W.run()
+    eq(W.MH.Debug().state, "results")
+    assert(not last.removed, "the caught last monkey is left for its own delayed removal")
+  end)
+end
+
 function T.timer_end_cleans_up_and_saves_coop_best()
   with(function(W)
     local host = W.newPlayer("Host", {sa = true})

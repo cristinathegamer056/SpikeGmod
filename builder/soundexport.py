@@ -121,6 +121,9 @@ SOUNDS = [
     ('ui_close',            'spike',   'menu_close',      1, 'CHAN_STATIC', 'EXE 0x80080DAC (2D): gadget menu closed by Select; 0x80080D60 back by Start (a0 = 1)'),
     ('ui_select',           'spike',   'menu_select',     3, 'CHAN_STATIC', 'EXE 0x8007FE38 / 0x8007FE94 / 0x8007FF18 / 0x8007FF78 (2D): pause menu entry chosen (id shared with sling_ammo; helper/uisounds)'),
     ('sling_homing_hit',    'sling',   'homing_hit',     79, 'CHAN_STATIC', 'EXE 0x80085520 homing pellet, both ends (id shared with monkey_blaster)'),
+    # [helper/clubspin] the club spin's hum (docs/clubspin.md): 2-D, started by the club step while club anims 138..141
+    # play (0x800878E0(0, 0x3D), handle 0x800F5168) and stopped outside them (0x8008806C); MEASURED key-on / key-off
+    ('club_spin',           'club',    'spin',           61, 'CHAN_WEAPON', 'EXE 0x8009A9C8 / 0x8009A9FC: SE 0x3D looped during the spin and spin ends (anims 138-141)'),
     # Monkey Radar (helper/radar, docs/radar.md): 2-D loops started / stopped / re-pitched by the radar tick
     ('radar_idle',          'radar',   'idle',           37, 'CHAN_ITEM',   'EXE 0x80099D70: beam on, no signal (looped)'),
     ('radar_signal',        'radar',   'signal',         38, 'CHAN_ITEM',   'EXE 0x80099D70: beam on with a signal, pitch 0x1000 + 80 n (looped)'),

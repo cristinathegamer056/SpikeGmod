@@ -26,7 +26,15 @@ M.FX_START = 30              -- EXE 0x8006C6C4: effect countdown 30 (sounds 54+5
 M.CENTRE_UP = 64             -- EXE 0x8006C6B8: centre y = monkey y - 0x40 (64 PSX = 16 GMod units up)
 M.SHRINK = 9                 -- EXE 0x8007C028: C < 9 -> squash / stretch / spin
 M.SPRITE_H = 259.8 / (328 * 0.742) -- EXE 0x80069A74: sprite height h x 0x5B05B33*11685/2^32 / z px vs the lens'
-                                   -- 328 x 0.742 per unit: a sprite is w units wide, 1.0675 h tall
+                                   -- 328 x 0.742 per unit: a sprite is 1.0675 x as tall as it is wide
+-- [helper/victorysparkle] EXE 0x80069A1C..0x80069A70: the divisor is SZ3 >> 2 (mfc2 SZ3; sra 2; also the OT index), so
+-- the width on screen is 328 w / (SZ / 4) px: a size w is 4 w PSX units wide (w GMod units), not w. The streak /
+-- bolt drawer 0x8006F3D0 does the same (half width 164 w / (SZ >> 2)). MEASURED in the research copy: a test 0x03
+-- sprite of size 40 (20) at view z 894 drew a 58 x 46 (29 x 23) px POLY_FT4 = 328 x 40 / (894 >> 2) exactly (the 1 x
+-- reading gives 14.7). Every sprite, streak and bolt of these effects was drawn 4 x too small before.
+M.SPRITE_UNITS = 4
+-- GMod units across for a sprite / streak / bolt size w (the PSX byte).
+function M.sizeUnits(w) return w * M.SPRITE_UNITS * 0.25 end
 
 -- The vanilla 16-bit LCG (EXE 0x800AE8F0: x = x * 5 + 1), one per effect, seeded by the server (every client agrees).
 local function rnd(st)
@@ -88,6 +96,29 @@ S[0x2D] = {{"tex", "puff_gold"}, {"rgb", 48, 48, 48}, {"fade", 2}, {"jitter", 80
 S[0x2F] = {{"tex", "puff_pink"}, {"rgb", 48, 48, 48}, {"fade", 2}, {"jitter", 48, 24}, {"size", 60, 40},
            {"vel", 32, 16}, {"loop", 4, 3}, {"loop", 2, 2}, {"grow", 3891}, {"move"}, {"endloop"}, {"slow", 3686},
            {"endloop"}}
+-- [helper/victorysparkle] the victory pose's sparkle bursts, effect list 0x103 (GAME DATA kind scripts 0x800B10A0 /
+-- 0x800B0FA0 / 0x800B04BC, decoded with the VM ops; MEASURED in the research copy, docs/victory.md):
+-- 0x28 = a gold star (uv (128, 56) + 39, CLUT 10, add) that twinkles: op 0x1F u += 40 / -40 flips it between the "+"
+--        and the "x" frame every tick; rgb 128 fading 2 a tick, size 24 + r40, spread x / z +-24 and y +-16, it rises
+--        (vy rand(28) - 36) and falls back (vy + 2 a tick); then fade 8 and a tiny size 3 + r6 for 3 + r5 more pairs
+-- 0x26 = an invisible emitter (no texture, rgb 0) that draws a gold streak each tick (op 0x34 entry 4: the spark rect
+--        through CLUT 0x7EAC, B + F/4, raw texels), 5 wide, then 3, then 2, flying out at rand(96) - 48 per axis
+-- 0x03 = a soft white glow (uv (128, 0) + 31, CLUT 2 = 0x7CAC, op 0x2D: tpage 0x7C = B + F/4), rgb 80 fading 4
+S[0x28] = {{"tex", "star_gold"}, {"rgb", 128, 128, 128}, {"size", 24, 40}, {"jitter3", 48, 24, 32, 16, 48, 24},
+           {"vel3", 24, 12, 28, 36, 24, 12}, {"fade", 2},
+           {"loop", 5, 4}, {"move"}, {"u", 40}, {"accel", 0, 2, 0}, {"grow", 3686}, {"move"}, {"u", -40},
+           {"grow", 3686}, {"accel", 0, 2, 0}, {"slow", 3686}, {"endloop"},
+           {"fade", 8}, {"size", 3, 6},
+           {"loop", 3, 5}, {"move"}, {"u", 40}, {"accel", 0, 1, 0}, {"move"}, {"u", -40}, {"endloop"}}
+S[0x26] = {{"wh", 5, 0}, {"vel", 96, 48}, {"loop", 2, 3}, {"streak", 4}, {"move"}, {"endloop"},
+           {"wh", 3, 0}, {"slow", 3276}, {"loop", 2, 3}, {"streak", 4}, {"move"}, {"endloop"},
+           {"wh", 2, 0}, {"slow", 3276}, {"loop", 2, 3}, {"streak", 4}, {"move"}, {"endloop"}}
+S[0x03] = {{"tex", "smoke"}, {"blend", "quarter"}, {"rgb", 80, 80, 80}, {"fade", 4}, {"jitter", 20, 10},
+           {"size", 48, 26}, {"vel", 32, 16}, {"loop", 9, 5}, {"grow", 3891}, {"move"}, {"slow", 3686}, {"endloop"}}
+-- Op 0x1F frames: the texture a "tex" base shows after its u moved by n (u += 40 = the next rect to the right).
+M.UFRAMES = {star_gold = {[0] = "star_gold", [40] = "star_gold2"}}
+-- Op 0x34 streak texture entries (0x800B1B78 + 8 n): 0 = the grey streak, 4 = the gold spark (CLUT 0x7EAC).
+M.STREAK_TEX = {[0] = "streak", [4] = "spark_gold"}
 -- Effect lists (GAME DATA, 0x800B1828 + (id - 0x100) x 4): {kind, count, random extra}; count = n + rand(extra).
 M.LISTS = {
   [0x108] = {{0x0B, 12, 4}},
@@ -96,6 +127,9 @@ M.LISTS = {
   -- [helper/victory] the stage-clear sparkle (0x800B1728: {kind, dy 0, n, extra} x 6, kind 0 ends): gold, blue and
   -- pink sparks, 5 each, and 2 puffs of each colour
   [0x119] = {{0x2C, 5, 0}, {0x2A, 5, 0}, {0x2E, 5, 0}, {0x2D, 2, 0}, {0x2B, 2, 0}, {0x2F, 2, 0}},
+  -- [helper/victorysparkle] the victory pose's bursts (0x800B1570: {kind, dy, n, extra}); the 4th field is dy (PSX,
+  -- y down: 0x26 starts 64 above the burst centre, EXE 0x8006978C adds it)
+  [0x103] = {{0x28, 14, 8}, {0x26, 10, 2, -64}, {0x03, 8, 2}},
 }
 -- Texture rects in the effect page (GAME DATA, disc entry 1; builder/catchfx.py writes materials/spikegmod/fx/*).
 -- size = the exported square (power of two), the rect sits at its top left.
@@ -109,6 +143,10 @@ M.TEX = {
   spark_pink = {u = 0, v = 0, du = 47, dv = 47, size = 64},
   puff_gold = {u = 0, v = 0, du = 63, dv = 63, size = 64},
   puff_pink = {u = 0, v = 0, du = 63, dv = 63, size = 64},
+  -- [helper/victorysparkle] the burst's star (2 frames) and glow
+  star_gold = {u = 0, v = 0, du = 39, dv = 39, size = 64},
+  star_gold2 = {u = 0, v = 0, du = 39, dv = 39, size = 64},
+  smoke = {u = 0, v = 0, du = 31, dv = 31, size = 32},
 }
 
 -- ---------------------------------------------------------------- spawning
@@ -125,17 +163,42 @@ local function addRings(st, name, count, delay, normal)
   for k = count - 1, 0, -1 do addRing(st, name, delay + k * M.STAGGER, normal) end
 end
 
-local function addParticle(st, kind)
+-- [helper/victorysparkle] st.pool = n: a fixed pool like vanilla's (100 slots at 0x800B9900, EXE 0x80069548): a
+-- round-robin cursor takes the next free slot after it; with none free it takes the next slot anyway (its byte +2 is 0:
+-- none of these scripts sets it) and the particle there is gone. Without st.pool the list just grows (as before).
+local function poolSlot(st)
+  local n = st.pool
+  for _ = 1, n do
+    st.cursor = (st.cursor + 1) % n
+    local q = st.slots[st.cursor + 1]
+    if not q or not q.alive then return st.cursor + 1 end
+  end
+  st.cursor = (st.cursor + 1) % n
+  return st.cursor + 1
+end
+
+local function addParticle(st, kind, pos)
   st.nextId = st.nextId + 1
-  st.parts[#st.parts + 1] = {id = st.nextId, kind = kind, script = S[kind], pc = 1, stack = {}, wait = 0,
-    pos = {0, 0, 0}, vel = {0, 0, 0}, w = 0, h = 0, rgb = {0, 0, 0}, fade = 0, hold = false, alive = true}
+  local p = {id = st.nextId, kind = kind, script = S[kind], pc = 1, stack = {}, wait = 0,
+    pos = pos and {pos[1], pos[2], pos[3]} or {0, 0, 0}, vel = {0, 0, 0}, w = 0, h = 0, rgb = {0, 0, 0}, fade = 0,
+    hold = false, alive = true}
+  if st.pool then
+    st.slots, st.cursor = st.slots or {}, st.cursor or 0
+    local i = poolSlot(st)
+    if st.slots[i] then st.slots[i].alive = false end
+    st.slots[i] = p
+  else
+    st.parts[#st.parts + 1] = p
+  end
 end
 
 -- EXE 0x800696EC: an effect list; count = n + ((rand >> 8) x extra >> 8) per entry (the extra 0 still draws).
-local function addList(st, id)
+-- origin (PSX, from the effect centre; [helper/victorysparkle]) = where the list spawns, + each entry's dy (y).
+local function addList(st, id, origin)
+  local o = origin or {0, 0, 0}
   for _, e in ipairs(M.LISTS[id]) do
     local n = e[2] + rand(st, e[3])
-    for _ = 1, n do addParticle(st, e[1]) end
+    for _ = 1, n do addParticle(st, e[1], {o[1], o[2] + (e[4] or 0), o[3]}) end
   end
 end
 
@@ -252,7 +315,19 @@ local function runScript(st, p, out)
     if not op then p.alive = false; return end            -- op 4 (end)
     p.pc = p.pc + 1
     local k = op[1]
-    if k == "tex" then p.tex = op[2]
+    if k == "tex" then p.tex, p.texBase, p.u = op[2], op[2], 0
+    elseif k == "u" then                                                          -- op 0x1F ([helper/victorysparkle])
+      p.u = (p.u or 0) + op[2]
+      local fr = M.UFRAMES[p.texBase or ""]
+      if fr and fr[p.u] then p.tex = fr[p.u] end
+    elseif k == "blend" then p.blend = op[2]                                      -- op 0x2D: "quarter" = B + F/4
+    elseif k == "wh" then p.w, p.h = op[2], op[3]                                 -- op 0x21 (no rand)
+    elseif k == "jitter3" then                                                    -- op 0x09, its own a / b per axis
+      for a = 1, 3 do p.pos[a] = p.pos[a] + rand(st, op[2 * a]) - op[2 * a + 1] end
+    elseif k == "vel3" then                                                       -- op 0x13, its own a / b per axis
+      for a = 1, 3 do p.vel[a] = rand(st, op[2 * a]) - op[2 * a + 1] end
+    elseif k == "accel" then                                                      -- op 0x17: vel += (x, y, z)
+      for a = 1, 3 do p.vel[a] = p.vel[a] + op[a + 1] end
     elseif k == "rgb" then p.rgb = {op[2], op[3], op[4]}
     elseif k == "fade" then p.fade = op[3] and op[2] + rand(st, op[3]) or op[2]   -- op 0x28 / 0x27 (no rand)
     elseif k == "size" then local s = op[2] + rand(st, op[3]); p.w, p.h = s, s     -- op 0x23
@@ -272,7 +347,8 @@ local function runScript(st, p, out)
       for a = 1, 3 do p.vel[a] = math.floor(p.vel[a] * op[2] / 4096) end
     elseif k == "streak" then                                                     -- op 0x34
       out[#out + 1] = {from = {p.pos[1], p.pos[2], p.pos[3]},
-                       to = {p.pos[1] + 3 * p.vel[1], p.pos[2] + 3 * p.vel[2], p.pos[3] + 3 * p.vel[3]}, w = p.w}
+                       to = {p.pos[1] + 3 * p.vel[1], p.pos[2] + 3 * p.vel[2], p.pos[3] + 3 * p.vel[3]}, w = p.w,
+                       tex = M.STREAK_TEX[op[2] or 0] or "streak"}
     elseif k == "move" then p.hold = false; p.wait = 0; return                     -- op 0x0C: yield, move
     end
   end
@@ -303,6 +379,7 @@ end
 -- frame (GUESS: capture logic, then particles, then rings): spawns, particles (drawn before their update, EXE
 -- 0x80069C5C), rings (drawn, then updated, EXE 0x8006FF3C).
 -- [helper/spawnfx] st.onTick(st, s) replaces the capture's timeline (core/spawn_fx.lua): no monkey copy then.
+-- st.onAfter(st, s), if set, runs at the end of tick s (after the particle update).
 function M.step(st)
   local s = st.tick
   local snap = {tick = s, rings = {}, sprites = {}, streaks = {}, spheres = {}, bolts = {}}
@@ -314,13 +391,24 @@ function M.step(st)
   end
   boltsTick(st, snap.bolts)
   local keep = {}
-  for _, p in ipairs(st.parts) do
+  local function one(p)
     if p.w > 0 and p.tex then
       snap.sprites[#snap.sprites + 1] = {id = p.id, tex = p.tex, pos = {p.pos[1], p.pos[2], p.pos[3]}, w = p.w,
-                                         h = p.h * M.SPRITE_H, rgb = {p.rgb[1], p.rgb[2], p.rgb[3]}}
+                                         h = p.h * M.SPRITE_H, rgb = {p.rgb[1], p.rgb[2], p.rgb[3]}, blend = p.blend}
     end
     particleTick(st, p, snap.streaks)
     if p.alive then keep[#keep + 1] = p end
+  end
+  if st.pool then                       -- slot order (EXE 0x80069C4C walks the pool)
+    for i = 1, st.pool do
+      local p = st.slots and st.slots[i]
+      if p then
+        if p.alive then one(p) end
+        if not p.alive then st.slots[i] = nil end
+      end
+    end
+  else
+    for _, p in ipairs(st.parts) do one(p) end
   end
   st.parts = keep
   keep = {}
@@ -348,6 +436,7 @@ function M.step(st)
     if sp.life > 0 then keep[#keep + 1] = sp end
   end
   st.spheres = keep
+  if st.onAfter then st.onAfter(st, s) end   -- spawns after the particle update: first run on the next tick
   st.tick = s + 1
   return snap
 end
@@ -430,7 +519,7 @@ function M.blend(a, b, f)
   for _, s in ipairs(a.sprites) do
     local o = bs[s.id]
     out.sprites[#out.sprites + 1] = o and {id = s.id, tex = s.tex, pos = lerp3(s.pos, o.pos, f),
-      w = lerp(s.w, o.w, f), h = lerp(s.h, o.h, f), rgb = lerp3(s.rgb, o.rgb, f)} or s
+      w = lerp(s.w, o.w, f), h = lerp(s.h, o.h, f), rgb = lerp3(s.rgb, o.rgb, f), blend = s.blend} or s
   end
   for _, s in ipairs(a.spheres) do
     local o = bp[s.id]

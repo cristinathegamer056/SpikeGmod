@@ -41,6 +41,12 @@ TEXTURES = {
     'spark_pink': (192, 0, 48, 48, (704, 507), 64),   # particle 0x2E: CLUT 11
     'puff_gold': (120, 120, 64, 64, (704, 506), 64),  # particle 0x2D: uv 0x7878 / 0x3F3F, CLUT 10
     'puff_pink': (120, 120, 64, 64, (704, 507), 64),  # particle 0x2F: CLUT 11
+    # [helper/victorysparkle] the victory pose's sparkle bursts (effect list 0x103, every 5th frame of anim 72; EXE
+    # 0x800629D4): the twinkling star 0x28 flips between two frames (op 0x1F u += 40 / -40), the B + F/4 smoke 0x03;
+    # 0x26's gold streaks use texture entry 4 (0x800B1B98 = the spark rect through CLUT 0x7EAC = spark_gold)
+    'star_gold': (128, 56, 40, 40, (704, 506), 64),   # particle 0x28: uv 0x3880 / 0x2727, CLUT 10 (gold)
+    'star_gold2': (168, 56, 40, 40, (704, 506), 64),  # particle 0x28 after u += 40
+    'smoke': (128, 0, 32, 32, (704, 498), 32),        # particle 0x03: uv 0x0080 / 0x1F1F, CLUT 2 (0x7CAC)
 }
 
 

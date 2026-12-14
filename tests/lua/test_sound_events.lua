@@ -62,6 +62,7 @@ local function fakeEnt(o)
   function e:EyeAngles() return {y = o.yaw or 0} end
   function e:EmitSound(...) o.emitted = {...} end
   function e:GetCaught() return false end
+  function e:GetNWString(k, d) return (o.nw and o.nw[k]) or d end   -- [helper/clubspin]
   e.o = o
   return e
 end
@@ -126,6 +127,65 @@ local function names(M, idx)
   return table.concat(M.LogNames(idx), ",")
 end
 local function eq(a, b) if a ~= b then error("expected [" .. tostring(b) .. "] got [" .. tostring(a) .. "]", 2) end end
+
+-- [helper/clubspin] the club spin's grunt + hum (core/club_spin.lua): from SpikeSwingSeq, for every player.
+local function loadSpin()
+  local d = {sounds = {}, anim_events = DATA.anim_events}
+  for k, v in pairs(DATA.sounds) do d.sounds[k] = v end
+  d.sounds.club_spin = {file = "spikegmod/club/spin.wav", volume = 0.2221, channel = "CHAN_WEAPON", id = 61, kind = "raw",
+                        loop_file = "spikegmod/club/spin_loop.wav"}
+  local env = load(d)
+  SpikeGmod.ClubSpin = dofile("addon/spikegmod/lua/spikegmod/core/club_spin.lua")
+  return env
+end
+local function spinSeq(ent, seq) ent.o.nw = ent.o.nw or {}; ent.o.nw.SpikeSwingSeq = seq end
+local function liveLoops(env)
+  local n = 0
+  for _, p in ipairs(env.played) do if p.flags == "noplay noblock" and not p.ch.stopped then n = n + 1 end end
+  return n
+end
+
+function T.club_spin_grunt_once_and_hum_through_the_spin_ends()
+  local env = loadSpin()
+  env.me = fakeEnt({index = 1, wep = weapon("spike_club")}); env.players = {env.me}
+  env.think()
+  spinSeq(env.me, "club_swing_2"); env.think()
+  eq(names(env.M, 1), "")
+  spinSeq(env.me, "club_spin_cw"); env.think()            -- 134 -> 138: action 18 (grunt) + hum starts
+  eq(names(env.M, 1), "spike_voice_132,club_spin")
+  local hum = env.played[#env.played]
+  eq(hum.path, "sound/spikegmod/club/spin_loop.wav"); assert(hum.ch.looping, "looped"); eq(hum.vol, 0.2221)
+  for _ = 1, 5 do env.think() end                          -- 138 -> 138: nothing new
+  spinSeq(env.me, "club_spin_ccw"); env.think()           -- port-only turn round: no second grunt
+  spinSeq(env.me, "club_spin_end_ccw"); env.think()       -- 139 -> 141: action 0, hum keeps going
+  eq(names(env.M, 1), "spike_voice_132,club_spin")
+  eq(liveLoops(env), 1)
+  spinSeq(env.me, "club_swing_4"); env.think()            -- 129: hum stops (EXE 0x8009A9FC)
+  assert(hum.ch.stopped, "hum stopped"); eq(liveLoops(env), 0)
+  spinSeq(env.me, "club_spin_cw"); env.think()            -- 129 -> 138: action 18 again
+  eq(names(env.M, 1), "spike_voice_132,club_spin,spike_voice_132,club_spin")
+  eq(liveLoops(env), 1)
+end
+
+function T.club_spin_heard_from_other_players_3d_and_stops_when_they_go()
+  local env = loadSpin()
+  env.me = fakeEnt({index = 1, wep = weapon("spike_club")})
+  local a = fakeEnt({index = 2, wep = weapon("spike_club"), pos = vec(600, 0, 0)})
+  local b = fakeEnt({index = 3, wep = weapon("spike_club"), pos = vec(100, 0, 0)})
+  env.players = {env.me, a, b}
+  env.think()
+  spinSeq(a, "club_spin_cw"); spinSeq(b, "club_spin_ccw"); env.think()
+  eq(names(env.M, 2), "spike_voice_132,club_spin"); eq(names(env.M, 3), "spike_voice_132,club_spin")
+  eq(names(env.M, 1), "")
+  eq(liveLoops(env), 2)
+  local vols = {}
+  for _, p in ipairs(env.played) do if p.flags == "noplay noblock" then vols[#vols + 1] = p.vol end end
+  assert(vols[1] < 0.2221 and vols[2] == 0.2221, "3-D fade by distance (600 u faded, 100 u full)")
+  a.o.valid = false; env.players = {env.me, b}; env.think()   -- a left mid-spin
+  eq(liveLoops(env), 1)
+  b.o.spike = false; env.think()                              -- b no longer Spike
+  eq(liveLoops(env), 0)
+end
 
 function T.registers_every_sound_from_the_table()
   local env = load(DATA)
@@ -562,6 +622,20 @@ function T.jake_grunt_source_backend_emits_the_jake_soundscript()
   doubleJump(env, {env.me})
   eq(env.me.o.emitted[1], "spikegmod.jake_voice_jump"); eq(env.me.o.emitted[5], CHAN_VOICE)
   eq(env.added["spikegmod.jake_voice_jump"].sound, "spikegmod/jake/voice_jump.wav")
+end
+
+-- Stage-clear exit (user, vanilla observation 2026-12-14): no jump sound or voice while Victory.Holding.
+function T.victory_exit_jump_is_silent()
+  local env = loadJake(true)
+  env.me = fakeEnt({index = 1, model = JAKE_MDL}); env.players = {env.me}
+  local holding = true
+  SpikeGmod.Victory = {Holding = function() return holding end}
+  env.think(); env.me.o.seq = "jump_start"; env.think()
+  doubleJump(env, {env.me})
+  eq(#env.played, 0)
+  holding = false                                   -- back from the victory: jumps sound again
+  env.me.o.seq = "idle"; env.think(); env.me.o.seq = "jump_start"; env.think()
+  eq(names(env.M, 1), "spike_jump")
 end
 
 return T

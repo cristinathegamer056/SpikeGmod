@@ -54,13 +54,15 @@ local function drawRing(centre, r)
   mesh.End()
 end
 
--- Sprites (EXE 0x80069920): screen-facing, centred, w wide, 1.0675 h tall; the right-top corner takes (u, v + dv).
+-- Sprites (EXE 0x80069920): screen-facing, centred, 4 w PSX (w GMod units) wide, 1.0675 x that tall per h; the
+-- right-top corner takes (u, v + dv).
+-- [helper/victorysparkle] blend "quarter" (op 0x2D, tpage 0x7C = B + F/4): the same additive draw at a quarter.
 local function drawSprite(centre, s, right, up)
-  local cr, cg, cb = col(s.rgb)
+  local cr, cg, cb = col(s.rgb, s.blend == "quarter" and 0.25 or 1)
   if cr + cg + cb <= 0 then return end
   local tx = F.TEX[s.tex]
   local c = W(centre, s.pos)
-  local hw, hh = right * (s.w * U / 2), up * (s.h * U / 2)
+  local hw, hh = right * (F.sizeUnits(s.w) / 2), up * (F.sizeUnits(s.h) / 2)   -- 4 PSX a size unit (EXE SZ >> 2)
   local du, dv = tx.du / tx.size, tx.dv / tx.size
   render.SetMaterial(mat(s.tex))
   mesh.Begin(MATERIAL_TRIANGLES, 2)
@@ -68,7 +70,7 @@ local function drawSprite(centre, s, right, up)
   mesh.End()
 end
 
--- Streaks (EXE 0x8006F3D0): a ribbon pos -> pos + 3 vel, w wide, raw texels at B + F/4 (= colour 32 / 128).
+-- Streaks (EXE 0x8006F3D0): a ribbon pos -> pos + 3 vel, 4 w PSX wide, raw texels at B + F/4 (= colour 32 / 128).
 local function drawStreak(centre, s, eye)
   local a, b = W(centre, s.from), W(centre, s.to)
   local dir = b - a
@@ -76,10 +78,11 @@ local function drawStreak(centre, s, eye)
   local side = dir:Cross(a - eye)
   if side:LengthSqr() < 1e-9 then return end
   side:Normalize()
-  side = side * (s.w * U / 2)
-  local tx = F.TEX.streak
+  side = side * (F.sizeUnits(s.w) / 2)
+  local name = s.tex or "streak"   -- [helper/victorysparkle] entry 4 = the gold spark (kind 0x26)
+  local tx = F.TEX[name] or F.TEX.streak
   local du, dv = tx.du / tx.size, tx.dv / tx.size
-  render.SetMaterial(mat("streak"))
+  render.SetMaterial(mat(name))
   mesh.Begin(MATERIAL_TRIANGLES, 2)
   quad(a + side, b + side, a - side, b - side, {0, 0, du, 0, 0, dv, du, dv}, 64, 64, 64)
   mesh.End()
@@ -128,7 +131,7 @@ local function drawBolt(centre, b, eye)
     local a, c = W(centre, pts[i]), W(centre, pts[i + 1])
     local side = (c - a):Cross(a - eye)
     if side:LengthSqr() > 1e-9 then side:Normalize() end
-    side = side * (b.w * U / 2)
+    side = side * (F.sizeUnits(b.w) / 2)
     local u0, u1 = (i - 1) * tx.du / n / tx.size, i * tx.du / n / tx.size
     quad(a + side, c + side, a - side, c - side, {u0, 0, u1, 0, u0, dv, u1, dv}, 255, 255, 255)
   end

@@ -113,6 +113,41 @@ function T.exit_draw_stretches_then_hides()
   assert(C.exitDraw(8).hidden and C.exitDraw(500).hidden, "the counter only counts up: hidden for good")
 end
 
+function T.warp_in_draw_smooth_blends_one_tick_behind()
+  -- [s12] user: the warp-in stretch stepped too. Counter t = TICKS - 1 - k counts down; Spike shows from t = 7
+  -- (drawn exactly on that first tick: the tick before he was hidden), then each tick blends from the last tick's
+  -- stretch (t + 1) to this one's (t); t = 0 blends from t = 1 to normal; normal after the hold, as vanilla.
+  for k = 0, C.TICKS - C.SHOW - 1 do assert(C.drawSmooth(k, 0.5).hidden, "hidden at k " .. k) end
+  local first = C.TICKS - C.SHOW                          -- t = 7
+  local a = C.drawSmooth(first, 0.3)
+  local b = C.draw(first)
+  near(a.sxz, b.sxz, 1e-9); near(a.sy, b.sy, 1e-9)        -- first shown tick: its own value
+  for k = first + 1, C.TICKS - 2 do
+    local z, w = C.drawSmooth(k, 0), C.draw(k - 1)        -- frac 0 = last tick's value
+    near(z.sxz, w.sxz, 1e-9); near(z.sy, w.sy, 1e-9)
+    local o, v = C.drawSmooth(k, 1), C.draw(k)            -- frac 1 = this tick's value
+    near(o.sxz, v.sxz, 1e-9); near(o.sy, v.sy, 1e-9)
+  end
+  local h = C.drawSmooth(C.TICKS - 1, 0.25)               -- t = 0: from t = 1 toward normal
+  near(h.sxz, 1 - 0.75 / 8, 1e-9); near(h.sy, 1 + 0.75 / 2, 1e-9)
+  assert(C.drawSmooth(C.TICKS, 0.5) == nil and C.drawSmooth(nil, 0.5) == nil, "normal after the hold")
+end
+
+function T.exit_draw_smooth_blends_one_tick_behind()
+  -- [s12] user: the exit stretch stepped (7 jumps of 1/8 width, +1/2 height at 30 Hz). Drawn between ticks it
+  -- blends from the last tick's stretch to this tick's (CHOICE, as spike_smooth elsewhere); hidden on t = 8 as vanilla.
+  assert(C.exitDrawSmooth(nil, 0.5) == nil and C.exitDrawSmooth(-1, 0.5) == nil and C.exitDrawSmooth(0, 0.5) == nil)
+  for t = 1, 7 do
+    local a, b = C.exitDrawSmooth(t, 1), C.exitDraw(t)
+    near(a.sxz, b.sxz, 1e-9); near(a.sy, b.sy, 1e-9)                 -- frac 1 = this tick's value
+    local z, w = C.exitDrawSmooth(t, 0), C.exitDraw(t - 1) or {sxz = 1, sy = 1}
+    near(z.sxz, w.sxz, 1e-9); near(z.sy, w.sy, 1e-9)                 -- frac 0 = the last tick's value
+  end
+  local h = C.exitDrawSmooth(4, 0.25)
+  near(h.sxz, 1 - 3.25 / 8, 1e-9); near(h.sy, 1 + 3.25 / 2, 1e-9)
+  assert(C.exitDrawSmooth(8, 0).hidden and C.exitDrawSmooth(9, 0.5).hidden, "hidden from t = 8 as vanilla")
+end
+
 function T.same_seed_same_warp_other_seed_differs()
   local a, b, c = run(42), run(42), run(43)
   eq(#a, #b)
@@ -344,9 +379,14 @@ function T.client_hides_then_stretches_spike()
     p.nw.SpikeWarpStart = 100
     local pre, post = env.hooks["PrePlayerDraw:spikegmod_spawnfx"], env.hooks["PostPlayerDraw:spikegmod_spawnfx"]
     eq(pre(p), true, "hidden")
-    env.now = 100 + 23 / 30 + 0.001                          -- counter 6
-    eq(pre(p), nil); near(p.matrix.scale.x, 1 - 6 / 8); near(p.matrix.scale.z, 1 + 3)
+    env.now = 100 + 24 / 30 - 0.00001                        -- counter 6, end of its tick: blended to counter 6
+    eq(pre(p), nil); near(p.matrix.scale.x, 1 - 6 / 8, 1e-3); near(p.matrix.scale.z, 1 + 3, 1e-3)
     post(p); eq(p.matrix, nil)
+    env.now = 100 + 23 / 30 + 0.001                          -- [s12] start of counter 6: still counter 7's stretch
+    eq(pre(p), nil); near(p.matrix.scale.x, 1 - 7 / 8, 0.01); post(p)
+    SpikeGmod.Smooth = {on = function() return false end}  -- spike_smooth 0: the tick value, as vanilla
+    eq(pre(p), nil); near(p.matrix.scale.x, 1 - 6 / 8); post(p)
+    SpikeGmod.Smooth = nil
     env.now = 102
     eq(pre(p), nil); eq(p.matrix, nil)
     local o = ply("kleiner"); o.nw.SpikeWarpStart = 102

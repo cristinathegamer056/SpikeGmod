@@ -237,6 +237,10 @@ hook.Add("Move", "spikegmod_movement", function(ply, mv)
   end
   -- [helper/victory] the stage-clear pose (vanilla game mode 9, spikegmod/victory.lua): no input, velocity 0 (EXE
   -- 0x8007B7EC zeroes it); gravity and landing stay (CHOICE: a GMod player can win in the air). Both movement modes.
+  -- [helper/capture] the catching player is frozen for the capture (vanilla mode 8; spikegmod/capture.lua). The
+  -- movement state is left as it was (vanilla: Spike's update does not run), both movement modes.
+  local CA = SpikeGmod.Capture
+  if CA and (CA.Frozen or CA.Locked)(ply) then return CA.HoldMove(ply, mv) end
   local VI = SpikeGmod.Victory
   -- [helper/victory-warp] from the idle (tick 103) on: the vanilla exit jump / double jump, frozen at the warp, and
   -- held there while hidden (spikegmod/victory.lua HoldMove; both movement modes)

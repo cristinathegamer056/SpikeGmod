@@ -220,6 +220,28 @@ function T.glue_jingle_pauses_and_resumes_the_song()
   RealTime = nil
 end
 
+-- [s12] user: your own victory stops your music (the jingle still plays); it starts again from the top when Spike comes
+-- back (respawn / spike_victory's return), in sandbox and the gamemodes
+function T.glue_victory_holds_the_music_and_restarts_it()
+  local M, W = loadGlue({tracks = TRACKS}, "1")
+  local t = 10
+  RealTime = function() return t end
+  W.hooks.InitPostEntity()
+  local song = W.played[1].ch
+  M.Hold()
+  assert(song.stopped, "the song stops at the victory")
+  assert(M.Jingle("sound/spikegmod/victory/stage_clear.ogg", 6.88), "the jingle still plays")
+  t = 17; W.timers.spikegmod_music()
+  assert(#W.played == 2, "jingle over: nothing resumes while held")
+  M.Apply()
+  assert(#W.played == 2, "a gamemode's (re)start meanwhile waits too")
+  M.Release()
+  assert(#W.played == 3, "back: the music starts again")
+  assert(W.played[3].file:find("ff_intro"), "from the top (its intro): " .. W.played[3].file)
+  M.Release(); assert(#W.played == 3, "release only once")
+  RealTime = nil
+end
+
 function T.glue_no_data_is_silent()
   local M, W = loadGlue(nil, "1")
   W.hooks.InitPostEntity()
@@ -233,7 +255,14 @@ end
 function T.sandbox_panel_and_buttons()
   local M, W = loadGlue({tracks = TRACKS}, "0")
   W.hooks.PopulateToolMenu()
-  assert(#W.tools == 1 and W.tools[1][1] == "Utilities" and W.tools[1][2] == "Spike" and W.tools[1][4] == "Music")
+  assert(#W.tools == 2 and W.tools[1][1] == "Utilities" and W.tools[1][2] == "Spike" and W.tools[1][4] == "Music")
+  -- [helper/capture] the Options page next to it: the capture camera checkbox (client convar)
+  assert(W.tools[2][1] == "Utilities" and W.tools[2][2] == "Spike" and W.tools[2][4] == "Options")
+  local opt = panelStub(W.log, "OptionsPanel")
+  W.tools[2][5](opt)
+  local box
+  for _, e in ipairs(W.log) do if e.p == opt and e.m == "CheckBox" then box = e.args[2] end end
+  assert(box == "spike_capture_cam", "capture camera checkbox bound to its ConVar")
   local form = panelStub(W.log, "ControlPanel")
   W.tools[1][5](form)
   local list, buttons, slider

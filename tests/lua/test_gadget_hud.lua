@@ -244,6 +244,25 @@ function T.hud_swim_menu_no_gadget_dead_and_not_spike()
   end)
 end
 
+function T.hud_hides_during_the_own_victory_and_comes_back()
+  -- [s12] user: the cookies and the gadget HUD hide while your own victory runs and come back with Spike
+  withStubs(function(paint, W, set)
+    local on = true
+    SpikeGmod.Victory = {Start0 = function(p) return (on and p == W.lp) and 50 or 0 end,
+                         Phase = function(p) if on and p == W.lp then return {} end end}
+    set(1); paint()
+    assert(#W.quads == 0 and SpikeGmod.GadgetHudDebug().rects == nil, "hidden during the victory")
+    assert(SpikeGmod.HudVictoryHidden(W.lp), "shared test for the cookie / sling HUDs")
+    on = false
+    clear(W.quads); set(2); paint()
+    assert(#W.quads == 7, "back with Spike")
+    SpikeGmod.Victory = nil
+  end)
+  local src = io.open("addon/spikegmod/lua/spikegmod/hud.lua"):read("*a")
+  local _, n = src:gsub("if victoryHidden%(lp%) then", "")
+  assert(n == 3, "the cookie (health), sling and gadget HUDs all check it, got " .. n)
+end
+
 function T.hud_respects_spike_hud_off()
   withStubs(function(paint, W, set)
     local saved = CreateClientConVar

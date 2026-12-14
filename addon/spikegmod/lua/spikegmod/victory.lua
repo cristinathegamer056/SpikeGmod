@@ -4,16 +4,19 @@
 -- sparkle (effect list 0x119) and a rumble; at 103 the idle, then (helper/victory-warp, vanilla) the exit: a jump, a
 -- double jump and the warp-out (mode 13): frozen in the air, stretched, hidden, rings / sparks / sounds 12 + 10.
 -- After it (USER CHOICE, 2026-12-13) the winner stays hidden, frozen, not solid and not hittable until the gamemode
--- brings him back (a respawn: the next round's spawn warp-in), he dies or leaves. spike_victory brings him back
--- after TEST_BACK seconds with the spawn warp-in.
+-- brings him back (a respawn: the next round's spawn warp-in), he dies or leaves. spike_victory keeps him gone until
+-- he presses triangle, circle, square or cross (keys 1-4), then brings him back with the spawn warp-in (user, s12).
 -- NOT VANILLA as used: vanilla plays it for the one Spike when a level's last monkey is caught or he wins a Jake race;
 -- here a gamemode names the winners (Spike Race: the first finisher; Monkey Hunt: the round's winners).
 --   * The winners' start time is networked (NW float SpikeVictoryStart): both realms hold the controls and pick the
 --     pose from it (movement.lua, input_sv.lua, player.lua), like the level-entry warp.
 --   * One broadcast net message tells every client: the effect at each winner (sounds 2-D for the winner, 3-D for the
---     others), the jingle (music player: pauses the player's song, then resumes it), the afterimage and the rumble on a
+--     others), the jingle (music player: pauses the player's song, then resumes it; a winner's own song stops at
+--     his victory and starts again from the top when he is back, user s12), the afterimage and the rumble on a
 --     winner's own screen, and "<name> wins!" for everyone else (CHOICE: vanilla has no text or sprite here).
---   * Not ported: the two scripted camera cuts ("last_monkey_get", "stage_clear"; docs/victory.md has them).
+--   * [helper/victorycam] The two scripted cameras ("last_monkey_get", then "stage_clear" at the pose) run on the
+--     winner's own view only (camera.lua VictoryTick, core/capture.lua's camera-script interpreter); spike_capture_cam
+--     0 turns them off with the capture camera.
 -- Jake players play the same pose (no Jake win anim exists: docs/victory.md). A model without the "victory" sequence
 -- (an older build) keeps its normal anims; everything else still plays.
 local Core = SpikeGmod.VictoryCore or include("spikegmod/core/victory.lua")
@@ -27,8 +30,15 @@ local function t0(ply)
   if not IsValid(ply) or not ply.GetNWFloat then return 0 end
   return ply:GetNWFloat(M.NW, 0) or 0
 end
-M.TEST_BACK = 3                  -- CHOICE: spike_victory brings the player back 3 s after the warp-out is over
+M.Start0 = t0                    -- [helper/victorycam] camera.lua VictoryTick
+M.NW_TEST = "SpikeVictoryTest"   -- [s12] NW bool: a spike_victory test, waiting for a face button to come back
 function M.Tick(ply, now) return Core.tick(t0(ply), now or CurTime()) end
+-- [s12] True once a spike_victory test's warp-out is over (USER CHOICE: he stays gone until a face button).
+function M.WaitingBack(ply, now)
+  if not (IsValid(ply) and ply.GetNWBool and ply:GetNWBool(M.NW_TEST, false)) or t0(ply) <= 0 then return false end
+  local k = M.Tick(ply, now)
+  return k ~= nil and k >= Core.LENGTH
+end
 -- The phase at this moment (core/victory.lua M.at), nil when none / dead.
 function M.Phase(ply, now)
   if not IsValid(ply) or (ply.Alive and not ply:Alive()) then return nil end
@@ -44,7 +54,17 @@ M.Gone = flag("gone")            -- the warp-out is over (from LENGTH)
 function M.Seq(ply, now) local p = M.Phase(ply, now) return p and p.seq or nil end
 -- From the warp on (mode 13): the gadget is not drawn (vanilla draws Spike alone, EXE 0x800689F0).
 function M.Warping(ply, now) local p = M.Phase(ply, now) return p ~= nil and p.warp ~= nil end
-function M.DrawState(ply, now) local p = M.Phase(ply, now) return p and p.draw or nil end
+-- [s12] The exit stretch blends between ticks when spike_smooth is on (core/spawn_fx.lua exitDrawSmooth; user: the
+-- 30 Hz steps looked jerky). spike_smooth 0 = the tick value, as vanilla.
+function M.DrawState(ply, now)
+  local p = M.Phase(ply, now)
+  local d = p and p.draw or nil
+  if not (d and d.sxz) then return d end
+  local Sm, S = SpikeGmod and SpikeGmod.Smooth, SpikeGmod and SpikeGmod.SpawnFxCore
+  if not (S and S.exitDrawSmooth) or (Sm and Sm.on and not Sm.on()) then return d end
+  local x = ((now or CurTime()) - t0(ply)) / Core.TICK + 1e-6      -- the same count Core.tick floors
+  return S.exitDrawSmooth(p.warp, x - math.floor(x)) or d
+end
 
 -- movement.lua Move (both realms) while M.Locked: no stick, jump, crouch or gadget buttons, no horizontal speed (EXE
 -- event 9 zeroes the velocity; the vertical part stays: CHOICE, so a player who wins in the air lands).
@@ -131,6 +151,7 @@ if SERVER then
     if ply.SetNWFloat then ply:SetNWFloat(M.NW, 0) end
     M.active[ply] = nil
     ply.SpikeVictoryTest, ply.SpikeVictoryBaseT0 = nil, nil
+    if ply.SetNWBool then ply:SetNWBool(M.NW_TEST, false) end
   end
 
   -- The players with a victory now (running or gone).
@@ -143,10 +164,40 @@ if SERVER then
   -- Starts the victory for one player or a list. opts.names = the names for the "wins!" line (default: the players'
   -- names; a gamemode can pass e.g. {"Blue team"}). Dead or invalid players get no pose (CHOICE) but stay in the
   -- line. Returns the number of players posing.
+  -- [s12] Seconds left of ply's capture (spikegmod/capture.lua: the 38-tick freeze), 0 = none.
+  local function captureLeft(ply, now)
+    local CA = SpikeGmod.Capture
+    if not (CA and CA.Locked and CA.Core and CA.Locked(ply, now)) then return 0 end
+    return math.max(0, CA.Start0(ply) + CA.Core.TICKS * CA.Core.TICK - now)
+  end
   function M.Play(plys, opts)
     opts = opts or {}
     if type(plys) ~= "table" or plys.IsPlayer then plys = {plys} end   -- one player (userdata in GMod)
     local now = CurTime()
+    -- [s12] the stage clear comes after the capture (vanilla: mode 8 runs out first; user: the jingle played during
+    -- the last monkey's capture in Monkey Hunt). Deferred as a whole; Remaining counts the wait.
+    local wait, n = 0, 0
+    for _, ply in ipairs(plys) do
+      if IsValid(ply) and ply:IsPlayer() then
+        wait = math.max(wait, captureLeft(ply, now))
+        if ply:Alive() then n = n + 1 end
+      end
+    end
+    -- [helper/victorycam] MEASURED (two real last catches): 0x8004BBF0 runs on capture tick 37 (C = 0) and
+    -- last_monkey_get's first step on 38, the pose on 58; the port's tick 0 is lined up on the camera and the pose
+    -- (core/capture.lua victoryTick: v = V - 1), so it starts on capture tick 38 = the first unfrozen tick (was 39).
+    if wait > 0 and timer and timer.Simple then
+      -- [s12] the catchers stay frozen from the capture's end to the pose (capture.lua Frozen; vanilla mode 8)
+      local CA = SpikeGmod.Capture
+      for _, ply in ipairs(plys) do
+        if CA and CA.NW_HOLD and IsValid(ply) and ply.SetNWBool and captureLeft(ply, now) > 0 then
+          ply:SetNWBool(CA.NW_HOLD, true)
+        end
+      end
+      M.pendingUntil = math.max(M.pendingUntil or 0, now + wait)
+      timer.Simple(wait, function() M.Play(plys, opts) end)
+      return math.min(n, M.MAX)
+    end
     local list, names = {}, {}
     for _, ply in ipairs(plys) do
       if IsValid(ply) and ply:IsPlayer() then
@@ -181,6 +232,9 @@ if SERVER then
     now = now or CurTime()
     local r = 0
     for _, ply in ipairs(player.GetAll()) do r = math.max(r, Core.remaining(t0(ply), now)) end
+    if M.pendingUntil and now < M.pendingUntil then             -- [s12] a victory waiting for a capture
+      r = math.max(r, M.pendingUntil - now + Core.LENGTH * Core.TICK)
+    end
     return r
   end
 
@@ -193,7 +247,7 @@ if SERVER then
     if SF and SF.Start then SF.Start(ply) end
   end
 
-  -- Per server tick: hide the winners at HIDE_AT; spike_victory's return; forget the dead and the gone-away.
+  -- Per server tick: hide the winners at HIDE_AT; forget the dead and the gone-away.
   function M.ServerTick(now)
     now = now or CurTime()
     for ply in pairs(M.active) do
@@ -204,7 +258,6 @@ if SERVER then
       else
         local k = M.Tick(ply, now)
         if k and k >= Core.HIDE_AT then ghost(ply) end
-        if ply.SpikeVictoryTest and k and k >= Core.LENGTH + M.TEST_BACK / Core.TICK then M.TestReturn(ply) end
       end
     end
   end
@@ -219,13 +272,20 @@ if SERVER then
   end)
 
   -- Test aid (host / server console): spike_victory [all] plays it on you (or on every player); the warp-out then
-  -- brings you back after TEST_BACK s with the spawn warp-in (CHOICE: gamemodes keep the winners hidden).
+  -- keeps you gone until a face button (spike_victory_back, sent by input.lua), then the spawn warp-in (user, s12;
+  -- gamemodes keep the winners hidden until their respawn).
   concommand.Add("spike_victory", function(ply, _, args)
     if IsValid(ply) and not (ply:IsListenServerHost() or ply:IsSuperAdmin()) then return end
     local who = (args[1] == "all" or not IsValid(ply)) and player.GetAll() or {ply}
     M.Play(who)
-    for _, p in ipairs(who) do if M.active[p] then p.SpikeVictoryTest = true end end
-  end, nil, "Spike: play the stage-clear victory on yourself (all = every player), back after the warp-out. Host only.")
+    for _, p in ipairs(who) do
+      if M.active[p] then p.SpikeVictoryTest = true; p:SetNWBool(M.NW_TEST, true) end
+    end
+  end, nil, "Spike: play the stage-clear victory on yourself (all = every player); a face button brings you back. Host only.")
+  -- [s12] Sent by the client's face-button press (input.lua): only a test winner whose warp-out is over comes back.
+  concommand.Add("spike_victory_back", function(ply)
+    if IsValid(ply) and ply.SpikeVictoryTest and M.WaitingBack(ply) then M.TestReturn(ply) end
+  end, nil, "Spike: after spike_victory, come back (the face buttons send this).")
   return M
 end
 
@@ -234,9 +294,21 @@ local cvJingle = CreateClientConVar("spike_victory_jingle", "1", true, false,
   "1 = play the Ape Escape stage-clear jingle when someone wins (pauses your Spike music)")
 M.shows = {}           -- {born = CurTime(), label, mine, jingled, rumbled}
 
+-- [s12] Also busy while any player's capture runs and CAPTURE_GRACE s after it (the victory waits for the capture,
+-- Play above; the grace covers its message's way to the client). User: Monkey Hunt's results popped up at the last
+-- catch, before the victory.
+M.CAPTURE_GRACE = 0.5   -- CHOICE
 function M.Busy(now)
   now = now or CurTime()
-  for _, s in ipairs(M.shows) do if now - s.born < Core.LENGTH * Core.TICK then return true end end
+  for _, s in ipairs(M.shows or {}) do if now - s.born < Core.LENGTH * Core.TICK then return true end end
+  local CA = SpikeGmod and SpikeGmod.Capture
+  if CA and CA.Start0 and CA.Core and player and player.GetAll then
+    local len = CA.Core.TICKS * CA.Core.TICK
+    for _, p in ipairs(player.GetAll()) do
+      local s = CA.Start0(p)
+      if s and s > 0 and now >= s and now < s + len + M.CAPTURE_GRACE then return true end
+    end
+  end
   return false
 end
 
@@ -295,8 +367,19 @@ hook.Add("PostPlayerDraw", "spikegmod_victory", function(ply) unscale(ply) end)
 
 local function jingleFile() return file.Exists(Core.JINGLE, "GAME") end
 
+-- [s12] user: your own victory stops your music (the jingle still plays); it starts again from the top once Spike is
+-- back (his victory cleared: respawn, spike_victory's return; dead = wait for the respawn). Sandbox and gamemodes.
+function M.MusicHold(lp)
+  local Mu = SpikeGmod.Music
+  if not (Mu and Mu.Hold and IsValid(lp)) then return end
+  local alive = not lp.Alive or lp:Alive()
+  if t0(lp) > 0 and alive then Mu.Hold()
+  elseif Mu.held and alive then Mu.Release() end
+end
+
 hook.Add("Think", "spikegmod_victory", function()
   local now = CurTime()
+  M.MusicHold(LocalPlayer and LocalPlayer())
   local keep = {}
   for _, s in ipairs(M.shows) do
     local k = Core.tick(s.born, now) or 0
@@ -318,11 +401,21 @@ hook.Add("Think", "spikegmod_victory", function()
 end)
 
 -- The 24-frame afterimage on a winner's own screen (EXE: the previous frame over the new one at 50 %, tick by tick).
+-- [s12] With spike_smooth on a frame goes in every frame at the same fade (Core.blurAddAlpha): the old 1/30 s
+-- snapshots were drawn opaque, so the whole view stepped at 30 Hz under the blur. spike_smooth 0 = the tick snapshots.
 hook.Add("RenderScreenspaceEffects", "spikegmod_victory", function()
   local now = CurTime()
   for _, s in ipairs(M.shows) do
     local p = s.mine and Core.at(Core.tick(s.born, now))
-    if p and p.blur then DrawMotionBlur(Core.BLUR_ALPHA, 1, Core.TICK) return end
+    if p and p.blur then
+      local Sm = SpikeGmod.Smooth
+      if Core.blurAddAlpha and not (Sm and Sm.on and not Sm.on()) then
+        DrawMotionBlur(Core.blurAddAlpha(FrameTime()), 1, 0)
+      else
+        DrawMotionBlur(Core.BLUR_ALPHA, 1, Core.TICK)
+      end
+      return
+    end
   end
 end)
 

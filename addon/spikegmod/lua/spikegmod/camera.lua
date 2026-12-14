@@ -13,6 +13,11 @@ local cvMouse = CreateClientConVar("spike_cam_mouse", "0", true, false,
   "NOT VANILLA (Ape Escape has no mouse look). 1 = moving the mouse left/right orbits Spike's camera. 0 = vanilla: the mouse does not move the camera.")
 local cvMouseSpeed = CreateClientConVar("spike_cam_mouse_speed", "1", true, false,
   "NOT VANILLA: mouse orbit speed for spike_cam_mouse 1 (1 = the same degrees per pixel as GMod's mouse look).")
+-- [helper/capture] the vanilla capture camera (core/capture.lua): on a catch, this player's own view circles him.
+-- [helper/victorycam] the same switch runs the two victory cameras (last_monkey_get, stage_clear) on a win.
+local cvCapture = CreateClientConVar("spike_capture_cam", "1", true, false,
+  "1 = the vanilla scripted cameras on your own view: the capture camera circles Spike when he catches a monkey and the victory cameras play when you win; 0 = off", 0, 1)
+M.CaptureConVar = "spike_capture_cam"
 local cvKey = {}
 for _, a in ipairs(Ctl.ACTIONS) do
   cvKey[a.name] = CreateClientConVar("spike_key_" .. a.name, a.key, true, false,
@@ -37,6 +42,9 @@ local facing = setmetatable({}, {__mode = "k"})
 local function vecOf(p) local x, y, z = Cam.toGmod(p) return Vector(x, y, z) end
 
 -- Spike's world-space facing (render yaw) for any Spike player on this client.
+-- [s12] The club spin sequences (core/swing.lua SEQ club10 / club11): while one runs vanilla's camera holds still
+-- (MEASURED). The spin ends (club12 / 13) come after the stick is released: the still counter counts again there.
+M.SPIN_SEQS = {club_spin_cw = true, club_spin_ccw = true}
 function M.FacingYaw(ply)
   local v = ply:GetVelocity()
   local swinging = ply:GetNWString("SpikeSwingKind", "") ~= ""
@@ -221,6 +229,7 @@ end
 function M.Shoulder(button)
   local C = SpikeGmod.Controls
   local ply = LocalPlayer()
+  if S.vic then return end                    -- [helper/victorycam] no L1 / L2 during the victory camera (CHOICE)
   -- helper/radar: L2 with the radar held (or in its close-up) = the radar close-up (camera rig: gadget 2 has no
   -- plain look, core/controls.lua lookEntry -> nil; the close-up is its own L2 path, 0x80048D10).
   if button == "L2" and (S.radar or M.HoldingRadar(ply)) then M.RadarL2(ply) return "radar" end
@@ -300,6 +309,10 @@ local function tick(ply)
   if dp then S.dead = true; deadTick(ply, dp, dyaw) return end
   if S.dead then S.dead = nil; reset(ply) end   -- the respawn re-inits the rig (vanilla restarts the level, mode 11)
   M.LeaveLookOnHit(ply)
+  if M.VictoryCamOn(ply) then                     -- [helper/victorycam] the victory camera replaces look / radar views
+    S.radar = nil
+    if S.look then M.ToggleLook(true) end
+  end
   if S.radar and M.RadarTick and M.RadarTick(ply) then return end   -- helper/radar: the close-up runs instead
   local p = ply:GetPos()
   local P = Cam.toPsx(p.x, p.y, p.z)
@@ -310,6 +323,7 @@ local function tick(ply)
   local v = ply:GetVelocity()
   local mag, sx = Ctl.stick(lastMove.forward, lastMove.side)
   local inp = {pos = P, vel = Ctl.velToPsx(v.x, v.y, v.z), stick = mag, stickx = sx, grounded = ply:OnGround()}
+  inp.spin = M.SPIN_SEQS[ply:GetNWString("SpikeSwingSeq", "")] == true   -- [s12] club spin: no recenter (core/camera.lua)
   if S.look and S.look.sling and not M.HoldingSling(ply) then S.look.sling = false end   -- put away: plain look (GUESS)
   if S.look then
     local lx, ly = Ctl.lookStick(lastMove.forward, lastMove.side)
@@ -335,7 +349,145 @@ local function tick(ply)
   S.prev = S.cur
   S.cur = finalView()
   S.prev = S.prev or S.cur
+  M.CaptureTick(ply, P, inp.face)
+  M.VictoryTick(ply, P, inp.face)
 end
+
+-- [helper/capture] The capture camera (vanilla, core/capture.lua; MEASURED bit for bit in the research copy). The
+-- follow rig above keeps ticking under it (vanilla: rig 0 runs on in the background); this replaces the shown view:
+-- a cut to the script's first tick, 38 ticks circling Spike (direction from the server: vanilla rand & 1), one held
+-- tick, then blend mode 1 back to the follow view (b 120 .. 0). No collision (vanilla: none in the motion code).
+-- Only the catching player's own view; spike_capture_cam 0 turns it off. Not with the look view or the radar.
+function M.CaptureTick(ply, P, face)
+  local CA, CC = SpikeGmod.Capture, SpikeGmod.CaptureCore
+  if not (CA and CC) then S.cap = nil return end
+  local start = CA.Start0(ply)
+  if start == 0 or not cvCapture:GetBool() or S.look or S.radar then S.cap = nil; S.capT0 = start; return end
+  if start ~= S.capT0 then                        -- a new capture: the script's first tick is a cut
+    S.capT0 = start
+    S.cap = nil
+    if CA.Locked(ply) then
+      local prevEye = (S.prev and S.prev.eye) or S.cur.eye  -- the final eye of the catch tick (0x800F45A8)
+      S.cap = {cs = CC.camNew(CA.Dir(ply), prevEye, P, face)}
+      S.prev = nil
+    end
+  end
+  if not S.cap then return end
+  S.cur = CC.viewTick(S.cap, S.cur)
+  S.prev = S.prev or S.cur
+  if S.cap.done then S.cap = nil end
+end
+function M.Capturing() return S.cap ~= nil end
+
+-- [helper/victorycam] The victory cameras (vanilla, core/capture.lua victoryNew / victoryTick; MEASURED bit for bit in
+-- the research copy, docs/victory.md). While this player's victory runs (NW SpikeVictoryStart, only the winners have
+-- it, so only a winner's own view moves): "last_monkey_get" from the view shown the tick before (the capture camera's
+-- after a last catch: vanilla has no blend back there) on port ticks 0..19, then at the pose (tick 20) a cut to
+-- "stage_clear": in front of Spike, pulled back, the slow climb (22 4 .. 22 5), then held. The camera runs on the
+-- victory clock (catching up if this client saw the start late). The follow rig keeps ticking under it; when the
+-- victory ends (respawn, spike_victory's return, death) the view cuts back to it (CHOICE: vanilla ends the level).
+-- spike_capture_cam 0 = off (the same switch as the capture camera).
+M.VIC_CATCHUP = 400               -- ticks a late client may catch up at once (CHOICE)
+function M.VictoryCamOn(ply)
+  local V = SpikeGmod.Victory
+  if not (V and V.Start0 and V.Phase and cvCapture:GetBool()) then return false end
+  local start = V.Start0(ply)
+  if start <= 0 or V.Phase(ply) == nil then return false end
+  return S.vic ~= nil or start ~= S.vicT0
+end
+function M.VictoryTick(ply, P, face)
+  local V, CC = SpikeGmod.Victory, SpikeGmod.CaptureCore
+  if not (V and V.Start0 and CC and CC.victoryNew) then S.vic = nil return end
+  local start = V.Start0(ply)
+  local k = (start > 0 and V.Phase(ply) ~= nil) and V.Tick(ply) or nil
+  if not k or not cvCapture:GetBool() or (S.vic and S.vicT0 ~= start) then
+    if S.vic then S.vic, S.vicA, S.vicB, S.vicHist = nil, nil, nil, nil; S.prev = S.cur end   -- over: a cut back to the follow view
+    if not k then return end
+  end
+  if not S.vic then
+    if start == S.vicT0 then return end           -- this victory was declined (switch off at its start): stays off
+    S.vicT0 = start
+    if not cvCapture:GetBool() then return end
+    local shown = S.prev or S.cur                 -- the view shown the tick before (0x800470CC: final eye 0x800F45A8)
+    S.vic = CC.victoryNew(shown.eye)
+    S.vicB = shown                                -- [s12] the blend's last tick: the view shown before
+    S.cap = nil                                   -- vanilla: the new rig takes over from the capture camera
+  end
+  S.vicIn = {P = P, face = face}
+  M.VictoryStep(k)
+end
+-- [s12] Steps the victory rig up to victory tick k, keeping its last two views (S.vicA -> S.vicB) for the frame blend,
+-- and shows them. The blend runs on the victory clock (advance: M.VictoryAlpha), not the camera's own tick clock:
+-- user, the zoom-in looked choppy (the two clocks out of phase held some frames and doubled others). Render only.
+function M.VictoryStep(k)
+  local CC = SpikeGmod.CaptureCore
+  if not (S.vic and S.vicIn and CC) then return end
+  local n = 0
+  while S.vic.v < k and n < M.VIC_CATCHUP do
+    local cutAt = S.vic.cut
+    local view = CC.victoryTick(S.vic, S.vicIn)
+    n = n + 1
+    if view and view.tgt then
+      local cut = S.vic.cut ~= cutAt or not S.vicB
+      S.vicA = cut and view or S.vicB             -- the stage_clear cut: no blend across it
+      S.vicB = view
+      if cut or not S.vicHist then S.vicHist = {} end
+      local H = S.vicHist                         -- [s12] the last views by rig tick, for the path average
+      H[#H + 1] = {v = S.vic.v, eye = view.eye, tgt = view.tgt}
+      if #H > M.VIC_AVG + 3 then table.remove(H, 1) end
+    end
+  end
+  if S.vicB and S.vicB.tgt then S.prev, S.cur = S.vicA or S.vicB, S.vicB end
+end
+-- [s12] The shown view, averaged over the last VIC_AVG ticks of the rig's path (render only, CHOICE; spike_smooth 0 =
+-- the plain blend). MEASURED in GMod (s12, 144 fps): vanilla's moves change speed in steps (+40..80 % every 3 ticks),
+-- seen as hitches between smooth frames; the average spreads each change over the window (lag VIC_AVG / 2 ticks, only
+-- in the scripted views). Same path and end points; nothing averaged across the stage_clear cut.
+M.VIC_AVG = 3                     -- ticks (CHOICE)
+M.VIC_SAMPLES = 24                -- samples over the window (CHOICE)
+local function histAt(H, tau, key)  -- the path at rig time tau: linear between the stored ticks, clamped at both ends
+  local first, last = H[1], H[#H]
+  if tau <= first.v then return first[key] end
+  if tau >= last.v then return last[key] end
+  for i = #H - 1, 1, -1 do
+    local a, b = H[i], H[i + 1]
+    if tau >= a.v then
+      local f = (tau - a.v) / math.max(1, b.v - a.v)
+      local p, q = a[key], b[key]
+      return {x = p.x + (q.x - p.x) * f, y = p.y + (q.y - p.y) * f, z = p.z + (q.z - p.z) * f}
+    end
+  end
+  return first[key]
+end
+local function histAvg(H, t1, key)
+  local x, y, z, n = 0, 0, 0, M.VIC_SAMPLES
+  for i = 0, n - 1 do
+    local p = histAt(H, t1 - M.VIC_AVG * (i + 0.5) / n, key)
+    x, y, z = x + p.x, y + p.y, z + p.z
+  end
+  return {x = x / n, y = y / n, z = z / n}
+end
+-- The blend fraction into the current victory tick (nil: none running), after stepping the rig to this frame's tick;
+-- or, with the path average on, the averaged eye and target as a second and third result (S.prev / S.cur then as is).
+function M.VictoryAlpha(ply)
+  local V = SpikeGmod.Victory
+  if not (S.vic and V and V.Start0) then return nil end
+  local start = V.Start0(ply)
+  if start <= 0 then return nil end
+  local x = (CurTime() - start) * 30 + 1e-6
+  local k = math.floor(x)
+  M.VictoryStep(k)
+  if not (S.vicB and S.vicB.tgt) then return nil end
+  local alpha = math.max(0, math.min(1, x - k))
+  local Sm = SpikeGmod.Smooth
+  local H = S.vicHist
+  if H and #H > 0 and not (Sm and Sm.on and not Sm.on()) then
+    local t1 = S.vic.v - 1 + alpha                  -- the window ends where the plain blend is (data up to S.vic.v)
+    return alpha, histAvg(H, t1, "eye"), histAvg(H, t1, "tgt")
+  end
+  return alpha
+end
+function M.VictoryCam() return S.vic ~= nil end
 
 -- Runs the fixed ticks due this frame; returns the interpolated eye and target (GMod vectors).
 local function advance(ply)
@@ -344,7 +496,9 @@ local function advance(ply)
     reset(ply)
     S.lastT = RealTime()
   end
-  if ply:Alive() then                                 -- helper/death: no L1 / L2 on a dead Spike (GUESS)
+  local frozen = SpikeGmod.Capture ~= nil and (SpikeGmod.Capture.Frozen or SpikeGmod.Capture.Locked)(ply)   -- [helper/capture] no L1 / L2 either
+  frozen = frozen or S.vic ~= nil                     -- [helper/victorycam] nor during the victory camera (CHOICE)
+  if ply:Alive() and not frozen then                  -- helper/death: no L1 / L2 on a dead Spike (GUESS)
     if pressed("recenter") then M.Shoulder("L1") end
     if pressed("look") then M.Shoulder("L2") end
   end
@@ -353,6 +507,9 @@ local function advance(ply)
   S.lastT, S.acc = now, acc
   if not S.cur then tick(ply); alpha = 1 end
   for _ = 1, n do tick(ply) end
+  local va, ve, vt = M.VictoryAlpha(ply)            -- [s12] the victory camera blends on its own clock
+  if ve then return vecOf(ve), vecOf(vt) end
+  alpha = va or alpha
   local e0, e1 = vecOf(S.prev.eye), vecOf(S.cur.eye)
   local t0, t1 = vecOf(S.prev.tgt), vecOf(S.cur.tgt)
   return LerpVector(alpha, e0, e1), LerpVector(alpha, t0, t1)
@@ -373,6 +530,15 @@ hook.Add("CreateMove", "spikegmod_camera_move", function(cmd)
   lastMove.forward, lastMove.side = cmd:GetForwardMove(), cmd:GetSideMove()
   lastMove.padX, lastMove.padY = nil, nil
   if not ply:Alive() then return end                  -- helper/death: dead, the stick only reaches the camera
+  -- [helper/capture] frozen for the capture (vanilla mode 8): no movement, no buttons; the view angles stay
+  if SpikeGmod.Capture and (SpikeGmod.Capture.Frozen or SpikeGmod.Capture.Locked)(ply) then
+    cmd:ClearMovement()
+    cmd:RemoveKey(bit.bor(IN_JUMP, IN_DUCK, IN_ATTACK, IN_ATTACK2, IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT))
+    lastMove.forward, lastMove.side = 0, 0
+    local a = (S.view.tgt - S.view.eye):Angle()
+    cmd:SetViewAngles(Angle(0, a.y, 0))
+    return
+  end
   if S.look and SpikeGmod.Input and SpikeGmod.Input.PadLeftLook then
     lastMove.padX, lastMove.padY = SpikeGmod.Input.PadLeftLook()   -- vanilla: the left stick turns the look view
   end

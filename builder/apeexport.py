@@ -289,6 +289,15 @@ NAMES = {'spike': {
                # reading). Body flat, breast-stroke legs, 29 frames; loops like Spike's 'swim' (LOOPS).
                'anim_11': 'swim'}}
 NAMES['monkey_snow'] = NAMES['monkey_suit'] = NAMES['monkey']
+# [helper/capture] The caught monkey's struggle in the net (game mode 8, docs/capture.md). EXE 0x8007BCB4: the capture
+# copy (object 0x800F50B0) takes the level's monkey model (G+0x1A4) and the anim table at entry 8 + 4 x u16 @ +0xB4
+# (= +0x30AD8; frames ptr = 4 x u16 @ +0xB8 = +0x30AE0); 0x8007BEE0 plays its range 0 (keyed: first 0, last 8, step 2,
+# key 0 = 5 keys, 9 frames) +1 frame per tick, wrapped (MEASURED in the research copy: +0x18 = 0x80133AE0, +0x5E = 0,
+# +0x5C 1, 2 .. 8, 0, 1 ..). Not one of the monkey's own ranges (range 25 shares 2 of its keys). Same 17-bone rig for
+# every outfit (GUESS for snow / suit: same code path, the level's monkey model).
+CAPTURE_ENTRY = 8
+CAPTURE_SET = dict(anim=0x30AE0, keyed=(0x30AD8, 1))
+NAMES['monkey']['capture_00'] = 'capture_struggle'
 
 LOOPS = {'idle', 'idle_2', 'walk', 'run', 'flee', 'flee_2', 'look_left', 'look_right', 'look_back', 'scratch_head',
          'club_swing_4', 'net_swing'}   # club:1 / net:1 loop while the gadget is held up (MEASURED, controls study); confirmed loops; everything else plays once until confirmed
@@ -360,6 +369,7 @@ LOOPS |= {'punch_recover', 'hold_idle', 'hold_jog', 'hold_run', 'hold_fall', 'ho
 # win. Range 1089..1163 (75 f, class 0xD), row 72 -> 72 on cond 30 (it replays until the request 0x14 idle, 83 ticks
 # after it started). Strip render: fist pump, crouch, jump with the fist up, lands (GAME DATA, visual read).
 NAMES['spike'].update({'anim_72': 'victory'})
+LOOPS |= {'capture_struggle'}   # [helper/capture] EXE 0x8007BFA0: frame + 1 per tick, wrapped to the range
 LOOPS |= {'victory'}   # row 72 -> 72 (GAME DATA +0x276CC)
 NAMES['jake'] = NAMES['spike']   # helper/jake: Jake plays Spike's animations under the same sequence names
 
@@ -392,6 +402,7 @@ def char_cfg(disc, which):
     c = CHARACTERS[which]
     if isinstance(c, tuple):
         _, e, hdrs = c; d = disc.entry(e); cfg = monkey(d, hdrs); cfg['entry'] = e
+        cfg['sets'].append(('capture', dict(CAPTURE_SET, adata=disc.entry(CAPTURE_ENTRY))))   # [helper/capture]
         tex = [5, 9] + [k for k in (e - 2, e - 1, e + 1) if disc.entry(k)[:4] in (b'\x10\0\0\0', b'\x10\0\1\0', b'\x10\0\2\0')]
         cfg['tex'] = tex; return cfg, d
     c = dict(c); c['sets'] = [(pre, dict(kw, adata=disc.entry(kw['adata'])) if isinstance(kw.get('adata'), int) else kw) for pre, kw in c['sets']]

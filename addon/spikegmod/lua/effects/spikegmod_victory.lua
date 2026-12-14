@@ -5,7 +5,9 @@
 --               the sparkle tick, EXE 0x80069C54; he is held still by then)
 --   magnitude = a 16-bit seed for the vanilla LCG (every client draws the same sparks)
 --   entity    = the winner (his own client hears the sounds 2-D, everyone else 3-D at him)
--- Tick 0: sounds 9 + 10 (EXE 0x8004BC38). Tick 23: effect list 0x119 (gold, blue, pink sparks and puffs). Drawn in
+-- Tick 0: sounds 9 + 10 (EXE 0x8004BC38). Ticks 20, 25 .. 100 ([helper/victorysparkle]): the pose's bursts, list
+-- 0x103 (twinkling gold stars, gold streaks, a soft glow) round a point circling him. Tick 22 (after the particle
+-- update; drawn from 24): effect list 0x119 (gold, blue, pink sparks and puffs). The effect ends when the last burst has faded (~tick 130, during the warp-out). Drawn in
 -- the translucent pass (GadgetDraw.Later), additive, unlit, no shadow (spikegmod/fx_draw.lua).
 local C = SpikeGmod and SpikeGmod.VictoryCore
 local U = 0.25                      -- PSX -> GMod units (exporter scale)
@@ -29,7 +31,8 @@ function EFFECT:Init(data)
   self.Debug = SpikeGmod.VictoryFxLast
 end
 
--- The sparkle centre follows the winner until it appears (he can still move for 20 ticks, vanilla).
+-- The sparkle centre follows the winner until the pose (he can still move for 20 ticks, vanilla; from tick 20 he is
+-- held still, so the bursts and list 0x119 all spawn round one centre: CHOICE, vanilla uses his position each burst).
 function EFFECT:Follow()
   if IsValid(self.Who) and self.Who.GetPos then self.Centre = self.Who:GetPos() + Vector(0, 0, C.CENTRE_UP * U) end
 end
@@ -49,7 +52,7 @@ end
 function EFFECT:Think()
   if not self.Sim then return false end
   local now = (CurTime() - self.Born) / TICK
-  if now < C.SPARKLE_AT then self:Follow() end
+  if now < C.ANIM_AT then self:Follow() end
   self:PlaySounds(math.floor(now))
   while self.B and now >= self.B.tick do
     self.A = self.B

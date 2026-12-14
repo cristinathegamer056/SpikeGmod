@@ -9,7 +9,7 @@ Measured 2026-12-09 in the research copy (research/NOTES.md "Gadget models: DECO
 - Net: skeletal model at entry 8 +0x82F8 (object 0x800E07D0; zeroing its vertices hides the held net, zeroing the
   rigid copy item 1 does not). Bone 0 = the handle, drawn with Spike's M[15] (copied by 0x80099134). Bones 1 and 2
   (the bag) = hand * [Rz(180 deg) | (24, 184, 0)] and that * [I | (96, 0, 0)] (0x800991A8.., rotation vector at
-  0x800A6838), plus a sway term from the hand's motion (0x800F5188..C, zero at rest; not exported). Measured by write
+  0x800A6838), plus a sway term from the hand's motion (0x800F5188..C; net_sway.mdl + core/net_sway.lua, docs/netsway.md). Measured by write
   trace of the net's matrices relative to M[15]: t = (22..24, 181..185, 0), rotation Rz(180 + about 13 deg of sway).
   The rigid item 1 (the gadget menu's net) equals this rest pose within 8 PSX units: a second check.
 Coordinates are Spike's hand bone (spike_b14) frame, so in Garry's Mod the gadget is drawn at that bone's position
@@ -72,11 +72,52 @@ def net_pose():
     R = rz(math.pi); t1 = np.array(NET_BAG, float)
     return [(np.eye(3), np.zeros(3)), (R, t1), (R, R @ np.array(NET_TIP, float) + t1)]
 
+# [helper/netsway] The held net with its 3 bones, so the Lua can sway the bag and the tip like vanilla (core/net_sway.lua,
+# docs/netsway.md; EXE 0x80098FEC adds the hand's motion to M2 / M3 every draw). Same mesh, same rest pose as net.mdl:
+# every vertex sits where net_pose puts it, skinned to its own model bone (vbone 0 handle, 1 bag, 2 tip). SMD bones
+# (local to the parent, SMD axes = C . PSX, units x 0.25): net_handle = the hand frame; net_bag = C . (24, 184, 0) x 0.25
+# = (6, 0, -46), turned C . Rz(180) . C^T = diag(-1, 1, -1) = Ry(180); net_tip = C . (96, 0, 0) x 0.25 = (24, 0, 0) in
+# the bag's frame. Not a static prop (bones must stay), no collision (only the client draws it).
+NET_SWAY = 'net_sway'
+def net_bones(scale=0.25):
+    bag = (C @ np.array(NET_BAG, float)) * scale; tip = (C @ np.array(NET_TIP, float)) * scale
+    return [('net_handle', -1, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), ('net_bag', 0, tuple(bag), (0.0, math.pi, 0.0)),
+            ('net_tip', 1, tuple(tip), (0.0, 0.0, 0.0))]
+
+def net_vbones(d):
+    m = Model(d, hdr=0x82F8, anim=0, keyed=(0, 0))
+    return {'net': np.array(m.vbone, int)}
+
 def net_parts(d):
     m = Model(d, hdr=0x82F8, anim=0, keyed=(0, 0))
     W = net_pose()
     v = np.array([W[m.vbone[k]][0] @ m.vloc[k] + W[m.vbone[k]][1] for k in range(m.nv)])
     return [('net', m, v)]
+
+# [helper/capture] The net during a capture (game mode 8, docs/capture.md). EXE 0x8007BD38: vanilla draws the RIGID
+# menu net (block-0 item 1, descriptor 0x800EC070) with the hand matrix M[15], no sway, and while C >= 9 moves six of
+# its vertices onto the caught monkey's bones (table 0x800B2140: {matrix k = monkey bone k - 1, vertex, offset}; RotTrans
+# 0x80031330 into the transformed-vertex buffer): two on its hands, four round its head, so the bag hugs the monkey.
+# net_capture.mdl = the skeletal net's faces / materials (same vertex order and faces as item 1, checked) at item 1's
+# rest positions, plus one bone per pinned vertex: net_handle (the hand frame) and net_pin1..6 at the rest spot of each
+# pinned vertex. The Lua puts the pin bones on the monkey copy's bones (core/capture.lua PINS).
+NET_CAPTURE = 'net_capture'
+NET_CAPTURE_PINS = (74, 79, 83, 86, 82, 87)   # EXE 0x800B2140 rows 1-6, vertex field (matrix 16, 17, 6, 6, 6, 6)
+def net_capture_parts(d):
+    m = Model(d, hdr=0x82F8, anim=0, keyed=(0, 0))
+    r = RigidModel(d, bundle(d, BLOCKS[0])[1])
+    assert m.nv == len(r.v) and all(tuple(a['idx']) == tuple(b['idx']) for a, b in zip(m.faces, r.faces))
+    return [('net', m, np.array(r.v, float))]
+def net_capture_bones(d, scale=0.25):
+    V = net_capture_parts(d)[0][2]
+    out = [('net_handle', -1, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))]
+    for i, k in enumerate(NET_CAPTURE_PINS):
+        out.append(('net_pin%d' % (i + 1), 0, tuple((C @ V[k]) * scale), (0.0, 0.0, 0.0)))
+    return out
+def net_capture_vbones(d):
+    vb = np.zeros(len(net_capture_parts(d)[0][2]), int)
+    for i, k in enumerate(NET_CAPTURE_PINS): vb[k] = i + 1
+    return {'net': vb}
 
 # Slingback Shooter (gadget 3; docs/slingback.md). Draw fn 0x8009AD60: Rigid(descriptor 0x800EC090 = block 0 item 3,
 # matrix 0x800E9E40 = M[15] = bone 14) with no extra transform (EXE 0x8009AE24..0x8009AE3C): the Y sits in the hand
@@ -258,15 +299,28 @@ def hull_boxes(parts):
     """collision: one box per part (bounding box in the hand frame), as (lo, hi) PSX units."""
     return [(v.min(0), v.max(0)) for _, _, v in parts]
 
-def write_gadget(which, parts, vram, out, scale=0.25, turn=np.eye(3), material=None):
+def smd_head(skeleton=None):
+    """SMD nodes + skeleton: one 'root' bone at the origin, or skeleton = [(name, parent, (x, y, z), (rx, ry, rz))]
+    (frame 0, local to the parent, SMD units / radians)."""
+    if not skeleton: return ['version 1', 'nodes', '0 "root" -1', 'end', 'skeleton', 'time 0', '0 0 0 0 0 0 0', 'end']
+    head = ['version 1', 'nodes'] + ['%d "%s" %d' % (i, b[0], b[1]) for i, b in enumerate(skeleton)] + ['end', 'skeleton', 'time 0']
+    head += ['%d %.6f %.6f %.6f %.6f %.6f %.6f' % (i, *b[2], *b[3]) for i, b in enumerate(skeleton)]
+    return head + ['end']
+
+def write_gadget(which, parts, vram, out, scale=0.25, turn=np.eye(3), material=None, skeleton=None, vbones=None):
     """SMD with one bone at the hand origin; vertices = turn^-1 . C . v . scale (turn = studiomdl's static prop turn).
-    material: one name for every textured face (a model with a single texture that the Lua animates)."""
+    material: one name for every textured face (a model with a single texture that the Lua animates).
+    [helper/netsway] skeleton / vbones: several bones (smd_head) and, per part name, each vertex's bone index."""
     mat_dir = os.path.join(out, 'materials'); os.makedirs(mat_dir, exist_ok=True)
     Ti = np.linalg.inv(turn)
-    tri = ['version 1', 'nodes', '0 "root" -1', 'end', 'skeleton', 'time 0', '0 0 0 0 0 0 0', 'end', 'triangles']
+    tri = smd_head(skeleton) + ['triangles']
     mats = {}
-    def put(p, n, u, v): return '0 %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f 1 0 1.0' % (*p, *n, u, v)
+    vb = None
+    def put(p, n, u, v, k=None):
+        b = 0 if vb is None or k is None else int(vb[k])
+        return '%d %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f 1 %d 1.0' % (b, *p, *n, u, v, b)
     for name, m, V in parts:
+        vb = (vbones or {}).get(name)
         P = (V @ C.T) * scale @ Ti.T                        # PSX hand frame -> SMD hand frame -> pre-turned
         vn = np.zeros((len(V), 3))
         for f in m.faces:
@@ -303,14 +357,14 @@ def write_gadget(which, parts, vram, out, scale=0.25, turn=np.eye(3), material=N
                 t = t[::-1]                                      # PSX clockwise -> SMD counter-clockwise
                 if f['tex']:
                     tri.append(mats[key])
-                    for k in t: tri.append(put(P[ids[k]], N[ids[k]], (f['uv'][k][0] + 0.5) / 256, 1 - (f['uv'][k][1] + 0.5) / 256))
+                    for k in t: tri.append(put(P[ids[k]], N[ids[k]], (f['uv'][k][0] + 0.5) / 256, 1 - (f['uv'][k][1] + 0.5) / 256, ids[k]))
                 elif grad:
                     a, b, ends = face_pair(m, f); ci = cols[(a, b)]
                     tri.append(cname)
-                    for k in t: tri.append(put(P[ids[k]], N[ids[k]], (0.5 + 255 * ends[k]) / 256, 1 - (ci * 16 + 8) / 256))
+                    for k in t: tri.append(put(P[ids[k]], N[ids[k]], (0.5 + 255 * ends[k]) / 256, 1 - (ci * 16 + 8) / 256, ids[k]))
                 else:
                     tri.append(cname); ci = cols[face_rgb(m, f)]
-                    for k in t: tri.append(put(P[ids[k]], N[ids[k]], ((ci % 16) * 16 + 8) / 256, 1 - ((ci // 16) * 16 + 8) / 256))
+                    for k in t: tri.append(put(P[ids[k]], N[ids[k]], ((ci % 16) * 16 + 8) / 256, 1 - ((ci // 16) * 16 + 8) / 256, ids[k]))
     tri.append('end')
     with open(os.path.join(out, which + '_ref.smd'), 'w', newline='\n') as f: f.write('\n'.join(tri) + '\n')
     # collision: the parts' bounding boxes (convex), so a dropped or spawned gadget is solid
@@ -345,4 +399,22 @@ def export_gadgets(disc, out, prefix='spikegmod', scale=0.25, turn=STATIC_TURN):
               f'$body "body" "{which}_ref.smd"', f'$sequence "idle" "{which}_ref.smd"',
               f'$collisionmodel "{which}_phys.smd"', '{', '  $mass 2.0', '  $maxconvexpieces 16', '}']   # mass GUESS
         with open(os.path.join(out, which + '.qc'), 'w', newline='\n') as f: f.write('\n'.join(qc) + '\n')
-    return list(PARTS) + list(SHOTS) + list(RADAR) + list(HOOP) + list(FLYER) + list(PUNCH) + list(RCCAR) + list(WATERNET)  # helper/rccar, [helper/sounds2]
+    # [helper/netsway] the swaying held net (3 bones, not a static prop: written unturned, see net_bones)
+    write_gadget(NET_SWAY, net_parts(d), vram, out, scale, np.eye(3), skeleton=net_bones(scale), vbones=net_vbones(d))
+    # studiomdl turns a (non-static) sequence's root by +90 yaw (measured on net_sway.mdl: '@idle' root = Rz(90) with
+    # the reference SMD as the sequence); the idle SMD's root is written turned -90 so the default pose = the rest pose
+    # (the Lua sets every bone itself anyway; this keeps an un-swayed net right if that ever fails).
+    idle = [(b[0], b[1], b[2], (0.0, 0.0, -math.pi / 2) if b[1] < 0 else b[3]) for b in net_bones(scale)]
+    with open(os.path.join(out, NET_SWAY + '_idle.smd'), 'w', newline='\n') as f: f.write('\n'.join(smd_head(idle)) + '\n')
+    qc = [f'$modelname "{prefix}/{NET_SWAY}.mdl"', f'$cdmaterials "models/{prefix}/"', '$surfaceprop "wood"',
+          f'$body "body" "{NET_SWAY}_ref.smd"', f'$sequence "idle" "{NET_SWAY}_idle.smd"']
+    with open(os.path.join(out, NET_SWAY + '.qc'), 'w', newline='\n') as f: f.write('\n'.join(qc) + '\n')
+    # [helper/capture] the net drawn during a capture (rigid item 1 + six pin bones), written like net_sway
+    bones = net_capture_bones(d, scale)
+    write_gadget(NET_CAPTURE, net_capture_parts(d), vram, out, scale, np.eye(3), skeleton=bones, vbones=net_capture_vbones(d))
+    idle = [(b[0], b[1], b[2], (0.0, 0.0, -math.pi / 2) if b[1] < 0 else b[3]) for b in bones]
+    with open(os.path.join(out, NET_CAPTURE + '_idle.smd'), 'w', newline='\n') as f: f.write('\n'.join(smd_head(idle)) + '\n')
+    qc = [f'$modelname "{prefix}/{NET_CAPTURE}.mdl"', f'$cdmaterials "models/{prefix}/"', '$surfaceprop "wood"',
+          f'$body "body" "{NET_CAPTURE}_ref.smd"', f'$sequence "idle" "{NET_CAPTURE}_idle.smd"']
+    with open(os.path.join(out, NET_CAPTURE + '.qc'), 'w', newline='\n') as f: f.write('\n'.join(qc) + '\n')
+    return list(PARTS) + list(SHOTS) + list(RADAR) + list(HOOP) + list(FLYER) + list(PUNCH) + list(RCCAR) + list(WATERNET) + [NET_SWAY, NET_CAPTURE]  # helper/rccar, [helper/sounds2], [helper/netsway], [helper/capture]

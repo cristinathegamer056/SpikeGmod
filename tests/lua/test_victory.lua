@@ -16,7 +16,7 @@ end
 -- ---------------------------------------------------------------- timeline (EXE camera scripts, 0x8009546C)
 function T.timeline_follows_the_camera_scripts()
   eq(C.ANIM_AT, 20, "last_monkey_get: 6 x (18 3) + (18 2) = 20 ticks")
-  eq(C.SPARKLE_AT, 23, "stage_clear: 18 3 -90 then 22 3")
+  eq(C.SPARKLE_AT, 22, "stage_clear's 22 3 runs on tick 22 (MEASURED: list 0x119 spawned on 22, after the particle update)")
   eq(C.IDLE_AT, 103, "request 0x14 83 ticks after 0x13")
   eq(C.WARP_AT, 118, "event 13 15 ticks after the idle (MEASURED)")
   eq(C.FX_AT, 119); eq(C.HIDE_AT, 127); eq(C.LENGTH, 135, "the exit effect's 16 ticks")
@@ -26,6 +26,45 @@ function T.timeline_follows_the_camera_scripts()
   eq(C.SPARKLE_LIST, 0x119)
   eq(table.concat(C.soundsAt(0), " "), "spawn_9 spawn_10")
   assert(C.soundsAt(1) == nil)
+end
+
+function T.afterimage_blends_every_frame_at_the_vanilla_fade()
+  -- [s12] user: the zoom looked stepped under the afterimage. DrawMotionBlur(a, 1, 1/30) snapshots the screen only
+  -- every 1/30 s and draws it opaque: the whole view updated at 30 Hz. Now a frame goes in every frame, its alpha set
+  -- so the trail keeps vanilla's fade: half the old picture left per tick (EXE: B / 2 + F / 2).
+  near(C.blurAddAlpha(1 / 30), 0.5, 1e-9)
+  local keep = 1
+  for _ = 1, 4 do keep = keep * (1 - C.blurAddAlpha(1 / 120)) end
+  near(keep, 0.5, 1e-9, "4 frames at 120 fps keep as much as one tick")
+  eq(C.blurAddAlpha(0), 0); near(C.blurAddAlpha(1), 1, 1e-6)
+  local src = io.open("addon/spikegmod/lua/spikegmod/victory.lua"):read("*a")
+  assert(src:find("DrawMotionBlur(Core.blurAddAlpha(FrameTime()), 1, 0)", 1, true), "every frame on the client")
+end
+
+function T.client_holds_your_music_until_spike_is_back()
+  -- [s12] the glue: victory.lua's client Think holds the music while your own victory runs, releases it once you
+  -- are back and alive (music.lua Hold / Release tested in test_music.lua)
+  local src = io.open("addon/spikegmod/lua/spikegmod/victory.lua"):read("*a")
+  assert(src:find("M.MusicHold(LocalPlayer and LocalPlayer())", 1, true), "called every client frame")
+  local f = assert(src:match("(function M%.MusicHold%(lp%).-\nend)"))
+  local calls = {}
+  local env = setmetatable({IsValid = function(x) return x ~= nil end, SpikeGmod = {}}, {__index = _G})
+  local nw, alive = 0, true
+  env.t0 = function() return nw end
+  local M = {}
+  env.M = M
+  local mu = {held = false}
+  function mu.Hold() mu.held = true; calls[#calls + 1] = "hold" end
+  function mu.Release() mu.held = false; calls[#calls + 1] = "release" end
+  env.SpikeGmod.Music = mu
+  local chunk = assert(loadstring(f))
+  setfenv(chunk, env)(); local hold = M.MusicHold
+  local lp = {Alive = function() return alive end}
+  hold(lp); eq(#calls, 0, "no victory: nothing")
+  nw = 50; hold(lp); hold(lp); eq(calls[1], "hold"); eq(mu.held, true)
+  nw = 0; alive = false; hold(lp); eq(mu.held, true, "dead: waits for the respawn")
+  alive = true; hold(lp); eq(calls[#calls], "release"); eq(mu.held, false)
+  hold(lp); eq(calls[#calls], "release", "nothing more")
 end
 
 function T.phase_by_tick()
@@ -115,22 +154,109 @@ function T.sparkle_list_is_gold_blue_pink()
   for _, t in ipairs({"spark_gold", "spark_pink", "puff_gold", "puff_pink"}) do assert(F.TEX[t], t) end
 end
 
-function T.sparkle_appears_at_tick_23_and_ends()
+function T.sparkle_appears_at_tick_24_and_ends()
   local out = run(4321)
-  -- spawned at tick 23, drawn from 24 (a particle is drawn before its update, EXE 0x80069C5C: its size comes then)
-  for i = 1, C.SPARKLE_AT + 1 do eq(#out[i].sprites, 0, "nothing before 24 (tick " .. (i - 1) .. ")") end
-  local first = out[C.SPARKLE_AT + 2]
-  eq(first.tick, C.SPARKLE_AT + 1)
-  local n = {}
-  for _, s in ipairs(first.sprites) do n[s.tex] = (n[s.tex] or 0) + 1 end
-  eq(n.spark_gold, 5); eq(n.spark, 5); eq(n.spark_pink, 5)
-  eq(n.puff_gold, 2); eq(n.puff, 2); eq(n.puff_pink, 2)
-  assert(#out < C.SPARKLE_AT + 40, "short: sparks live 10-15 ticks, puffs ~ 12-20 (" .. #out .. ")")
+  -- [helper/victorysparkle] the first burst spawns on 20 (drawn from 21); list 0x119 spawns on 22 after the particle
+  -- update (vanilla, MEASURED), first runs on 23 and is drawn from 24 (a particle is drawn before its update, EXE
+  -- 0x80069C5C: its size comes then)
+  for i = 1, C.ANIM_AT + 1 do eq(#out[i].sprites, 0, "nothing before 21 (tick " .. (i - 1) .. ")") end
+  assert(#out[C.ANIM_AT + 2].sprites > 0, "the first burst on 21")
+  local function n119(o)
+    local n = {}
+    for _, s in ipairs(o.sprites) do n[s.tex] = (n[s.tex] or 0) + 1 end
+    return n
+  end
+  local at, before, first = n119(out[C.SPARKLE_AT + 1]), n119(out[C.SPARKLE_AT + 2]), n119(out[C.SPARKLE_AT + 3])
+  eq(out[C.SPARKLE_AT + 3].tick, 24)
+  assert(not at.spark and not at.puff_gold, "list 0x119 not drawn on 22")
+  assert(not before.spark and not before.puff_gold, "list 0x119 not drawn on 23")
+  eq(first.spark_gold, 5); eq(first.spark, 5); eq(first.spark_pink, 5)
+  eq(first.puff_gold, 2); eq(first.puff, 2); eq(first.puff_pink, 2)
+  -- the bursts go on till the exit and fade out during the warp-out (MEASURED: the last stars gone by ~130)
+  assert(#out > C.IDLE_AT and #out < C.LENGTH + 5, "ends after the exit jump, during the warp-out (" .. #out .. ")")
+end
+
+-- [helper/victorysparkle] ---------------------------------------- the pose's bursts (list 0x103, EXE 0x800629D4)
+function T.bursts_every_fifth_pose_frame()
+  eq(C.poseFrame(20), 1090, "MEASURED: 1090 on tick 20"); eq(C.poseFrame(93), 1163); eq(C.poseFrame(94), 1089, "loop")
+  local at = {}
+  for k = 0, 200 do if C.burstAt(k) then at[#at + 1] = k end end
+  eq(#at, 17)
+  eq(at[1], 20); eq(at[2], 25); eq(at[17], 100, "the last on 100: anim 72 ends on 103")
+  for i = 2, #at do eq(at[i] - at[i - 1], 5) end
+  eq(C.BURST_LIST, 0x103)
+  local l = F.LISTS[0x103]
+  eq(#l, 3)
+  eq(l[1][1], 0x28); eq(l[1][2], 14); eq(l[1][3], 8)
+  eq(l[2][1], 0x26); eq(l[2][2], 10); eq(l[2][3], 2); eq(l[2][4], -64, "0x26 64 PSX above the centre")
+  eq(l[3][1], 0x03); eq(l[3][2], 8); eq(l[3][3], 2)
+end
+
+function T.burst_centre_circles_like_the_research_copy()
+  -- MEASURED (research copy, Fossil Field): the mean of each burst's 0x03 particles minus Spike's pos, by the logic
+  -- counter c: (rsin / 32, -rsin / 32 - 128, rcos / 32) with a = 360 c; here from the effect centre (y - 128)
+  local m = {[1345] = {124, -252, 29}, [1335] = {110, -238, -64}, [1325] = {35, -163, -122},
+             [1320] = {12, -140, 127}, [1340] = {-126, -2, 18}, [1300] = {127, -255, -6}}
+  for c, v in pairs(m) do
+    local o = C.burstOffset(c)
+    eq(o[1], v[1], "x " .. c); eq(o[2] - 128, v[2], "y " .. c); eq(o[3], v[3], "z " .. c)
+  end
+end
+
+function T.burst_particles_start_like_vanilla()
+  local st = C.new(99)
+  for _ = 0, C.ANIM_AT do C.step(st) end              -- through tick 20: the first burst spawned and ran once
+  local n, origin = {}, C.burstOffset(C.ANIM_AT)
+  for i = 1, C.POOL do
+    local p = st.slots[i]
+    if p and p.alive then
+      n[p.kind] = (n[p.kind] or 0) + 1
+      if p.kind == 0x28 then eq(p.rgb[1], 126, "MEASURED rgb 126 after the spawn tick"); eq(p.tex, "star_gold") end
+      if p.kind == 0x03 then eq(p.rgb[1], 76, "MEASURED rgb 76"); eq(p.blend, "quarter") end
+      if p.kind == 0x26 then eq(p.tex, nil, "an invisible emitter"); eq(p.w, 5) end
+    end
+  end
+  assert(n[0x28] >= 14 and n[0x28] <= 21 and n[0x26] >= 10 and n[0x26] <= 11 and n[0x03] >= 8 and n[0x03] <= 9)
+  -- 0x26 draws gold streaks (entry 4); the star twinkles between its two frames
+  local s = C.step(st)
+  assert(#s.streaks >= 10)
+  for _, k in ipairs(s.streaks) do eq(k.tex, "spark_gold") end
+  local seen = {}
+  for _ = 1, 6 do
+    for _, sp in ipairs(C.step(st).sprites) do seen[sp.tex] = true end
+  end
+  assert(seen.star_gold and seen.star_gold2 and seen.smoke, "both star frames and the glow")
+  assert(origin[2] == -origin[1])
+end
+
+function T.sprite_size_is_4_psx_a_unit()
+  -- EXE 0x80069A24: width px = 328 w / (SZ3 >> 2). MEASURED: size 40 at view z 894 -> a 58 px wide POLY_FT4 (size 20
+  -- -> 29), = 4 w PSX across at that depth (328 x 160 / 894 = 58.7); the old reading (w PSX) gives 14.7.
+  eq(F.SPRITE_UNITS, 4)
+  near(328 * 40 / math.floor(894 / 4), 58.8, 0.1)
+  near(328 * (F.sizeUnits(40) / 0.25) / 894, 58.7, 0.1, "40 GMod units = 160 PSX across")
+  eq(F.sizeUnits(20), 20); eq(F.sizeUnits(5), 5, "the 0x26 streak: 5 u wide")
+end
+
+function T.pool_holds_100_and_nothing_spawns_after_the_pose()
+  local st = C.new(5)
+  local maxId, top = 0, 0
+  for k = 0, 400 do
+    C.step(st)
+    local live = 0
+    for i = 1, C.POOL do local p = st.slots[i]; if p and p.alive then live = live + 1 end end
+    assert(live <= C.POOL)
+    if live > top then top = live end
+    if k == 100 then maxId = st.nextId end
+    if k > 100 then eq(st.nextId, maxId, "no spawn after the last burst (tick " .. k .. ")") end
+    if C.done(st) then break end
+  end
+  assert(top >= 95, "the pool fills up as in vanilla (~100 seen): " .. top)
 end
 
 function T.same_seed_same_sparkle()
   local a, b, c = run(7), run(7), run(8)
-  local function key(o) local s = o[C.SPARKLE_AT + 2].sprites[1] return s.pos[1] .. "," .. s.pos[2] .. "," .. s.w end
+  local function key(o) local s = o[C.SPARKLE_AT + 3].sprites[1] return s.pos[1] .. "," .. s.pos[2] .. "," .. s.w end
   eq(key(a), key(b))
   assert(key(a) ~= key(c), "another seed differs")
 end
@@ -229,6 +355,8 @@ local function ply(name, alive)
   function p:GetPos() return self.pos end
   function p:GetNWFloat(k, d) return self.nw[k] or d end
   function p:SetNWFloat(k, v) self.nw[k] = v end
+  function p:GetNWBool(k, d) local v = self.nw[k] if v == nil then return d end return v end
+  function p:SetNWBool(k, v) self.nw[k] = v end
   return p
 end
 
@@ -336,22 +464,36 @@ function T.winners_hide_together_and_come_back()
   end)
 end
 
-function T.test_command_brings_you_back_with_the_spawn_warp()
+function T.test_command_waits_for_a_face_button_then_warps_back()
+  -- [s12] user: after spike_victory Spike stays gone until triangle, circle, square or cross (or keys 1-4) is pressed
   glue(function(M, env)
     local a = ply("Ann")
     env.players = {a}
     local warped = 0
     SpikeGmod.SpawnFx = {Start = function(p) warped = warped + 1; assert(p == a) end}
     env.cmds.spike_victory(a, nil, {})
+    eq(a.nw[M.NW_TEST], true, "the client knows it waits")
     a.SpikeVictoryBase = vec(5, 6, 7)
-    env.now = 100 + 135 / 30 + 1e-6; env.hooks.Think()
+    env.now = 100 + (M.Core.LENGTH - 1) / 30 + 1e-6; env.hooks.Think()
     assert(a.nodraw and warped == 0)
-    env.now = 100 + (135 + 89) / 30; env.hooks.Think()
-    eq(warped, 0, "not before 3 s")
-    env.now = 100 + (135 + 90) / 30 + 1e-6; env.hooks.Think()
+    env.cmds.spike_victory_back(a, nil, {})
+    eq(warped, 0, "not before the warp-out is over")
+    env.now = 100 + 600 / 30; env.hooks.Think()
+    eq(warped, 0, "no timer: still gone 20 s later"); assert(a.nodraw)
+    local b = ply("Bob"); env.cmds.spike_victory_back(b, nil, {})
+    eq(warped, 0, "someone else's press does nothing")
+    env.cmds.spike_victory_back(a, nil, {})
     eq(warped, 1); assert(not a.nodraw and a.nw[M.NW] == 0)
-    eq(a.pos.z, 7, "back where he stood")
+    eq(a.nw[M.NW_TEST], false); eq(a.pos.z, 7, "back where he stood")
+    env.cmds.spike_victory_back(a, nil, {}); eq(warped, 1, "once")
   end)
+end
+
+function T.client_face_button_asks_to_come_back()
+  local src = io.open("addon/spikegmod/lua/spikegmod/input.lua"):read("*a")
+  assert(src:find("spike_victory_back", 1, true) and src:find("WaitingBack", 1, true), "input.lua sends the press")
+  local v = io.open("addon/spikegmod/lua/spikegmod/victory.lua"):read("*a")
+  assert(v:find("function M.WaitingBack", 1, true), "shared WaitingBack")
 end
 
 function T.hold_move_follows_the_exit_path_and_stops_under_a_ceiling()
@@ -471,7 +613,7 @@ function T.effect_plays_the_warp_sounds_and_the_sparkle()
     assert(not alive, "ends")
     eq(table.concat(played, " "), "spawn_9/3d spawn_10/3d")
     assert(drawn > 0, "sprites drawn")
-    assert(SpikeGmod.VictoryFxLast.ended and SpikeGmod.VictoryFxLast.sprites == 21, "21 particles: " ..
+    assert(SpikeGmod.VictoryFxLast.ended and SpikeGmod.VictoryFxLast.sprites > 21, "bursts + list 0x119: " ..
       tostring(SpikeGmod.VictoryFxLast.sprites))
   end)
   for k, v in pairs(saved) do _G[k] = v end
@@ -528,6 +670,58 @@ function T.gamemodes_call_the_victory()
   for _, p in ipairs({"spikerace/gamemode/cl_hud.lua", "monkeyhunt/gamemode/cl_hud.lua"}) do
     assert(src(GM .. p):find("SpikeGmod.Victory.Busy()", 1, true), p .. ": results wait")
   end
+end
+
+function T.victory_waits_for_a_running_capture()
+  -- [s12] User (Monkey Hunt): catching the last monkey started the jingle during the capture. Vanilla: the stage
+  -- clear comes after mode 8 (the capture). Play defers until no winner is capture-locked; Remaining counts the wait.
+  glue(function(M, env)
+    local savedTimer = timer
+    local timers = {}
+    timer = {Simple = function(d, f) timers[#timers + 1] = {d, f} end}
+    local ok, err = pcall(function()
+      local a = ply("Ann")
+      env.players = {a}
+      local capStart = 99.5                                    -- 0.5 s into the 38-tick capture
+      SpikeGmod.Capture = {Core = {TICKS = 38, TICK = 1 / 30},
+        Start0 = function() return capStart end,
+        Locked = function(_, now) return capStart > 0 and (now or env.now) < capStart + 38 / 30 end}
+      eq(M.Play({a}), 1, "counted as started")
+      eq(a.nw[M.NW], nil, "no pose while the capture runs"); eq(#env.sent, 0, "no jingle yet")
+      eq(#timers, 1)
+      local left = capStart + 38 / 30 - env.now
+      assert(timers[1][1] >= left and timers[1][1] < left + 0.1, "waits for the capture's end: " .. timers[1][1])
+      -- [helper/victorycam] MEASURED: tick 0 = capture tick 38 (the first unfrozen tick), no extra tick
+      assert(math.abs(timers[1][1] - left) < 1e-6, "starts on capture tick 38: " .. timers[1][1] - left)
+      assert(M.Remaining(env.now) > left, "results wait for the capture and the victory")
+      env.now = env.now + timers[1][1]; capStart = 0
+      timers[1][2]()
+      eq(a.nw[M.NW], env.now, "the pose starts after the capture"); eq(#env.sent, 1)
+    end)
+    timer = savedTimer
+    if not ok then error(err, 0) end
+  end)
+end
+
+function T.results_wait_while_a_capture_runs()
+  -- [s12] User (Monkey Hunt): after the last catch the results popped up at once. The victory now waits for the
+  -- capture (Play defers), so the client's Busy (results hidden) must also hold during a capture and a short grace
+  -- after it, until the victory message arrives. Loaded as the client, unknown GMod calls are no-ops.
+  local nop
+  nop = setmetatable({}, {__call = function() return nop end, __index = function() return nop end})
+  local players, capStart = {{}}, 0
+  local env = setmetatable({SERVER = false, CLIENT = true, CurTime = function() return 100 end,
+    player = {GetAll = function() return players end},
+    SpikeGmod = {VictoryCore = C, Capture = {Core = {TICKS = 38, TICK = 1 / 30}, Start0 = function() return capStart end}}},
+    {__index = function(_, k) local v = _G[k]; if v ~= nil then return v end return nop end})
+  local chunk = assert(loadfile("addon/spikegmod/lua/spikegmod/victory.lua"))
+  setfenv(chunk, env)
+  local M = chunk()
+  assert(not M.Busy(100), "nothing running")
+  capStart = 99.5
+  assert(M.Busy(100), "busy during the capture")
+  assert(M.Busy(capStart + 38 / 30 + M.CAPTURE_GRACE - 0.01), "busy in the grace after it")
+  assert(not M.Busy(capStart + 38 / 30 + M.CAPTURE_GRACE + 0.01), "free after the grace")
 end
 
 return T

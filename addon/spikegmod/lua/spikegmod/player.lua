@@ -87,6 +87,13 @@ hook.Add("CalcMainActivity", "spikegmod_calcmainactivity", function(ply, vel)
   if not SpikeGmod.IsSpike(ply) then return end
   local st = stateFor(ply)
   local now = CurTime()
+  -- [helper/capture] the catcher's pose is held on its frame for the capture (vanilla 0x80014D70: drawn, not
+  -- advanced); his anim counters do not run either (vanilla: Spike's update is skipped)
+  if SpikeGmod.Capture and (SpikeGmod.Capture.Frozen or SpikeGmod.Capture.Locked)(ply) and ply.SpikeLastSeq and ply.SpikeLastSeq >= 0 then
+    st.last = now
+    ply.SpikeRate = 0
+    return ply.CalcIdeal or ACT_MP_STAND_IDLE, ply.SpikeLastSeq
+  end
   local dt = math.Clamp(now - st.last, 0, 0.2)
   st.last = now
   local onGround = ply:OnGround()

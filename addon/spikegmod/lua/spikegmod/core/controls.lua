@@ -37,6 +37,16 @@ function M.slotAllowed(anim) return not M.NO_SLOT_STATE[anim or ""] end
 -- crawl = 17 / 19 (the core merges crouch and crawl), swing = a gadget anim already running.
 M.GADGET_FROM = {idle = "swing", jog = "swing", run = "swing", jump_start = "swing", jump = "swing",
                  fall = "swing", djump = "swing", swing = "swing", crawl = "crawl"}
+-- [helper/monkeyhit] A reaction ends the gadget anim that is running. MEASURED (research copy slot 7, write trace t3,
+-- docs/monkeyhit.md): Spike's +0x5E went 5 -> 128 (net swing start) -> 27 (tantrum bump) inside one tick, and while
+-- the bumps kept him in 27 the held stick and the right-stick flicks did nothing (no swing, no move, no catch);
+-- the waiting push started the swing on the tick anim 0 came back. Vanilla has one anim slot (SetAnim 0x80064208),
+-- so every reaction state (the contact handler 0x80066FC8, the landing 0x80066770, the lava row) replaces a club /
+-- net / slingback anim the same way. Names = core/movement.lua M.REACT plus swim_hurt (test_monkeyhit checks).
+M.REACTION = {hurt = true, hurt_2 = true, knock = true, knock_air = true, knock_land = true, knock_lie = true,
+              knock_getup = true, launch = true, trip = true, trip_end = true, hard_land = true, lava = true,
+              swim_hurt = true}
+function M.reacting(anim) return anim ~= nil and M.REACTION[anim] == true end
 -- kind: "club" / "net" / "sling"; anim: the movement core's state (nil = movement core off: no gate).
 -- Returns "swing" (normal start), "crawl" (vanilla crawl swing, anim 52), or nil (no gadget use in this state).
 function M.gadgetStart(kind, anim)

@@ -238,20 +238,37 @@ if SERVER then
   end
   -- /helper/monkeys3
 
+  ENT.CATCH_REMOVE_DELAY = 0.5   -- [s12] seconds the caught NextBot stays (hidden) for the clients' capture copy
   function ENT:Catch(byPly)
     if self:GetCaught() then return false end
     self:SetCaught(true)
     -- [helper/monkeyface] the removal is queued first and the rest is protected: an error in a hook (sounds) used to
     -- leave a monkey caught but never removed, standing in its last anim (user: "a script error when capturing").
-    timer.Simple(0, function() if IsValid(self) then self:Remove() end end)
+    -- [s12] Not at once: with delay 0 the removal reached the clients in the same update as the capture effect, so
+    -- their effect saw no entity and made no copy (live probe: data:GetEntity() invalid; user: the monkey vanished,
+    -- the net stayed empty). Hidden and not solid now, removed CATCH_REMOVE_DELAY s later (CHOICE).
+    if self.SetNoDraw then self:SetNoDraw(true) end
+    if self.SetNotSolid then self:SetNotSolid(true) end
+    timer.Simple(self.CATCH_REMOVE_DELAY or 0.5, function() if IsValid(self) then self:Remove() end end)
     -- [helper/catchfx] the vanilla capture effect (effects/spikegmod_catch.lua): origin = the feet, a seed for the
     -- vanilla LCG, this monkey + flag 1 = the client draws its capture copy (the NextBot goes now, see above).
+    -- [helper/capture] a Spike player's catch: he is frozen 38 ticks, the copy struggles in his net (flag 2 + his
+    -- entity index in Start.x), his view circles him (spikegmod/capture.lua). A Water Net catch: the copy stays here.
+    local CA = SpikeGmod.Capture
+    local water = IsValid(byPly) and SpikeGmod.WaterNet and SpikeGmod.WaterNet.Swimming and SpikeGmod.WaterNet.Swimming(byPly)
+    local okCa, started = pcall(function() return CA and CA.Start(byPly, water) end)
+    if not okCa then SpikeGmod.Log("capture start error: " .. tostring(started)); started = false end
     local okFx, errFx = pcall(function()
       local fx = EffectData()
       fx:SetOrigin(self:GetPos())
       fx:SetMagnitude(math.random(0, 65535))
       fx:SetEntity(self)
-      fx:SetFlags(1)
+      local flags = 1
+      if started and not water then
+        flags = flags + CA.EFFECT_FLAG_CATCHER
+        fx:SetStart(Vector(byPly:EntIndex(), 0, 0))
+      end
+      fx:SetFlags(flags)
       util.Effect("spikegmod_catch", fx)
     end)
     if not okFx then SpikeGmod.Log("monkey catch effect error: " .. tostring(errFx)) end

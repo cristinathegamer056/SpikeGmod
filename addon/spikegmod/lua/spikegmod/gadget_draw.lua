@@ -87,11 +87,24 @@ end
 -- PostDrawTranslucentRenderables. Each queued draw must set every bit of state it needs (pos, angles, scale...).
 M.queue = {}
 function M.Later(fn) M.queue[#M.queue + 1] = fn end
+-- [s12] Each queued draw starts at render blend 1 and colour modulation 1: the engine's translucent pass leaves the
+-- last translucent entity's values set (Source SDK 2013 viewrender.cpp DrawTranslucentRenderable: SetBlend from its
+-- alpha, SetColorModulation, no reset). In the air Spike's hidden shadow copies are TRANSALPHA with the height-fade
+-- alpha (shadow_proxy.lua), so the held net's solid handle + rim were drawn at that blend and vanished during the
+-- double jump while its additive mesh (blend ignored) stayed (user, 2026-12-14). The pass's own values come back after.
 function M.RunQueue(depth, sky)
   if depth or sky then return 0 end
   local q = M.queue
   M.queue = {}
-  for i = 1, #q do q[i]() end
+  local R = render
+  local full = R and R.GetBlend and R.SetBlend and R.GetColorModulation and R.SetColorModulation
+  local b0, r0, g0, c0
+  if full then b0 = R.GetBlend(); r0, g0, c0 = R.GetColorModulation() end
+  for i = 1, #q do
+    if full then R.SetBlend(1); R.SetColorModulation(1, 1, 1) end
+    q[i]()
+  end
+  if full then R.SetBlend(b0); R.SetColorModulation(r0, g0, c0) end
   return #q
 end
 M.TRANSLUCENT = {net = true}   -- held gadgets drawn whole in the translucent pass (their mesh is see-through)
@@ -176,6 +189,198 @@ local function scaleMatrix(p, v)
   p:EnableMatrix("RenderMultiply", m)
 end
 
+-- [helper/netsway] The held Time Net sways like vanilla (core/net_sway.lua, EXE 0x80098FEC, docs/netsway.md): the bag
+-- and the tip turn by the hand's motion each 30 Hz tick (s = clamped (prev - P) << 6 of the hand point (0, 192, 0),
+-- plus a 0x400 droop). Drawn as net_sway.mdl (3 bones: net_handle / net_bag / net_tip, rest pose = net.mdl): every
+-- bone matrix is set in the prop's BuildBonePositions callback from the drawn hand frame. Each client works it out
+-- from the hand it draws: nothing is networked. Between ticks the drawn s blends from the last tick's to this
+-- tick's (CHOICE; spike_smooth 0 = the tick value). Old builds without net_sway.mdl draw net.mdl (no sway) as before.
+M.NET_SWAY_MODEL = "models/spikegmod/net_sway.mdl"
+M.NET_BONES = {"net_handle", "net_bag", "net_tip"}
+M.netState = setmetatable({}, {__mode = "k"})       -- per player: core/net_sway.lua tick state
+local netOk
+function M.NetSwayOk()
+  if netOk == nil and file and file.Exists then netOk = file.Exists(M.NET_SWAY_MODEL, "GAME") end
+  return netOk == true and SpikeGmod ~= nil and SpikeGmod.NetSway ~= nil
+end
+function M.NetState(ply)
+  local st = M.netState[ply]
+  if not st then st = {}; M.netState[ply] = st end
+  return st
+end
+-- The 30 Hz counter and the fraction of the tick, at the time the frame is drawn.
+function M.NetClock()
+  local Sm = SpikeGmod and SpikeGmod.Smooth
+  local t = (Sm and Sm.now and Sm.now()) or CurTime()
+  local x = t * 30
+  local k = math.floor(x)
+  return k, x - k
+end
+-- Bone frames (rows {{xx, yx, zx, px}, ...}, core NetSway.bones) for the owner's net at the hand frame pos / ang.
+function M.NetBones(owner, pos, ang)
+  local NS = SpikeGmod.NetSway
+  local F, R, U = ang:Forward(), ang:Right(), ang:Up()
+  local P, Fv, Lv, Uv = {pos.x, pos.y, pos.z}, {F.x, F.y, F.z}, {-R.x, -R.y, -R.z}, {U.x, U.y, U.z}
+  local k, frac = M.NetClock()
+  local s0, s1 = NS.tick(M.NetState(owner), k, NS.fromGmod(P, Fv, Lv, Uv))
+  local Sm = SpikeGmod.Smooth
+  local s = NS.blend(s0, s1, frac, not (Sm and Sm.on) or Sm.on())
+  return {NS.bones(P, Fv, Lv, Uv, s)}
+end
+local function toMatrix(r)
+  return Matrix({{r[1][1], r[1][2], r[1][3], r[1][4]}, {r[2][1], r[2][2], r[2][3], r[2][4]},
+                 {r[3][1], r[3][2], r[3][3], r[3][4]}, {0, 0, 0, 1}})
+end
+function M.NetProp()
+  local p = M.Prop(M.NET_SWAY_MODEL)
+  if not p then return nil end
+  if not p.spikeNetIds then
+    p.spikeNetIds = {}
+    for i, n in ipairs(M.NET_BONES) do p.spikeNetIds[i] = p:LookupBone(n) end
+    p:AddCallback("BuildBonePositions", function(ent)
+      local B = ent.spikeNetBones
+      if not B then return end
+      for i = 1, 3 do
+        local id = ent.spikeNetIds[i]
+        if id and B[i] then ent:SetBoneMatrix(id, B[i]) end
+      end
+    end)
+  end
+  return p
+end
+function M.DrawNet(owner, pos, ang)
+  local p = M.NetProp()
+  if not p then return false end
+  local rows = M.NetBones(owner, pos, ang)
+  local mats = {toMatrix(rows[1]), toMatrix(rows[2]), toMatrix(rows[3])}
+  M.Later(function()        -- see-through mesh: translucent pass (M.TRANSLUCENT)
+    p:SetPos(pos); p:SetAngles(ang)
+    p.spikeNetBones = mats
+    if p.InvalidateBoneCache then p:InvalidateBoneCache() end   -- one shared copy draws every player's net
+    p:SetupBones(); p:DrawModel()
+    p.spikeNetBones = nil
+  end)
+  return true
+end
+
+-- [helper/clubspin] The club spin's trail (vanilla EXE 0x8001F8B0 / 0x8001F954, core/club_spin.lua, docs/clubspin.md):
+-- a blue additive ribbon of the blade's tip -> base line, one record a 30 Hz tick while the club anim is 138..141 (the
+-- spin and the spin ends; SpikeSwingSeq), aged every tick. Each client works it out for every player it draws, from
+-- the blade it draws (the glow's tip / base line at the drawn blade scale, in world space): nothing is networked, so
+-- every player's trail is seen by all. Between ticks (spike_smooth 1) core ClubSpin.plan blends it; 0 = the tick's
+-- own draw. Drawn in the translucent pass (M.Later). A mesh: no shadow.
+M.trailState = setmetatable({}, {__mode = "k"})
+M.TRAIL_MAT = "spikegmod_club_trail"
+local trailMat
+function M.TrailPoints(pos, ang, s)
+  local G = M.Glow or (SpikeGmod and SpikeGmod.ClubGlow)
+  local tip, base = G.line(s)
+  local a = LocalToWorld(Vector(tip[1], tip[2], tip[3]), angle_zero, pos, ang)
+  local b = LocalToWorld(Vector(base[1], base[2], base[3]), angle_zero, pos, ang)
+  return {a.x, a.y, a.z}, {b.x, b.y, b.z}
+end
+function M.TrailForget(ply) M.trailState[ply] = nil end
+-- Works out this frame's trail of owner's club (pos / ang = the club frame as drawn, s = the drawn blade scale) and
+-- queues its draw. Returns the number of triangles queued.
+function M.DrawTrail(owner, pos, ang, s)
+  local CS = SpikeGmod and SpikeGmod.ClubSpin
+  if not (CS and IsValid(owner)) then return 0 end
+  local st = M.trailState[owner]
+  if not st then st = CS.newState(); M.trailState[owner] = st end
+  local k, frac = M.NetClock()
+  local spinning = CS.SPIN_SEQS[owner:GetNWString("SpikeSwingSeq", "")] == true
+  local tip, base = M.TrailPoints(pos, ang, s or 0.5)
+  CS.advance(st, k, spinning, tip, base)
+  local Sm = SpikeGmod.Smooth
+  local smooth = not (Sm and Sm.on) or Sm.on()
+  local tris = CS.triangles(CS.plan(st, frac, smooth, spinning, tip, base))
+  if #tris == 0 then return 0 end
+  M.Later(function()
+    trailMat = trailMat or CreateMaterial(M.TRAIL_MAT, "UnlitGeneric", {
+      ["$basetexture"] = "color/white", ["$vertexcolor"] = 1, ["$vertexalpha"] = 1, ["$additive"] = 1, ["$nocull"] = 1,
+    })
+    render.SetMaterial(trailMat)
+    mesh.Begin(MATERIAL_TRIANGLES, #tris)
+    for _, t in ipairs(tris) do
+      for i = 1, 3 do
+        local v, blue = t[i][1], t[i][2]
+        mesh.Position(Vector(v[1], v[2], v[3]))
+        mesh.TexCoord(0, 0.5, 0.5)
+        mesh.Color(0, 0, math.floor(blue + 0.5), 255)   -- EXE: GPU colour word life << 16 = (0, 0, B)
+        mesh.AdvanceVertex()
+      end
+    end
+    mesh.End()
+  end)
+  return #tris
+end
+
+-- [helper/capture] The net during a capture (EXE 0x8007BD38, core/capture.lua PINS): the rigid menu net in the hand
+-- (no sway) and, while the countdown C >= 9, six of its vertices on the struggling copy's bones (hands and head), so
+-- the bag hugs the monkey. net_capture.mdl: bone net_handle = the hand frame, net_pin1..6 = one pinned vertex each.
+-- Below C = 9 (the squash) the plain rigid net. Old builds without net_capture.mdl keep the swaying net.
+M.NET_CAPTURE_MODEL = "models/spikegmod/net_capture.mdl"
+local capOk
+function M.CaptureNetOk()
+  if capOk == nil and file and file.Exists then capOk = file.Exists(M.NET_CAPTURE_MODEL, "GAME") end
+  return capOk == true and SpikeGmod ~= nil and SpikeGmod.CaptureCore ~= nil
+end
+-- The capture copy's bone n (vanilla monkey bone n; names end in _bNN), or nil.
+local function copyBone(c, n)
+  local nm = c.GetBoneName and c:GetBoneName(n)
+  if nm and string.sub(nm, -4) == string.format("_b%02d", n) then return n end
+  return nil
+end
+function M.CaptureNetProp()
+  local p = M.Prop(M.NET_CAPTURE_MODEL)
+  if not p then return nil end
+  if not p.spikeCapIds then
+    p.spikeCapIds = {p:LookupBone("net_handle")}
+    for i = 1, 6 do p.spikeCapIds[i + 1] = p:LookupBone("net_pin" .. i) end
+    p:AddCallback("BuildBonePositions", function(ent)
+      local B = ent.spikeCapBones
+      if not B then return end
+      for i = 2, 7 do
+        local id = ent.spikeCapIds[i]
+        if id and B[i] then ent:SetBoneMatrix(id, B[i]) end
+      end
+    end)
+  end
+  return p
+end
+function M.DrawCaptureNet(owner, pos, ang)
+  local CA, CC = SpikeGmod.Capture, SpikeGmod.CaptureCore
+  if not (CA and CA.Locked(owner) and not CA.Water(owner) and M.CaptureNetOk()) then return false end
+  local cap = SpikeGmod.CaptureCopies and SpikeGmod.CaptureCopies[owner]
+  local p = M.CaptureNetProp()
+  if not p then return false end
+  local mats = {}                     -- [1] = net_handle: left to the idle pose (= the rest pose at pos / ang)
+  local k = cap and math.floor((CurTime() - cap.born) * 30) or nil
+  local c = cap and cap.copy
+  if IsValid(c) and k and CC.pinsOn(k) then
+    c:SetupBones()
+    for i, pin in ipairs(CC.PINS) do
+      local b = copyBone(c, pin.bone)
+      local bm = b and c:GetBoneMatrix(b)
+      if bm then
+        local o = CC.toGmodOffset(pin.off)
+        local m = Matrix(); m:SetAngles(ang)
+        m:SetTranslation(bm:GetTranslation() + bm:GetForward() * o[1] - bm:GetRight() * o[2] + bm:GetUp() * o[3])
+        mats[i + 1] = m
+      end
+    end
+  end
+  -- an unpinned pin bone is not set: it keeps the idle pose (its rest spot in the hand frame)
+  M.Later(function()
+    p:SetPos(pos); p:SetAngles(ang)
+    p.spikeCapBones = mats
+    if p.InvalidateBoneCache then p:InvalidateBoneCache() end
+    p:SetupBones(); p:DrawModel()
+    p.spikeCapBones = nil
+  end)
+  return true
+end
+
 function M.DrawWorld(wep, kind)
   local owner = wep:GetOwner()
   if not IsValid(owner) then wep:DrawModel() return end   -- dropped: the weapon entity lies where it is
@@ -188,9 +393,12 @@ function M.DrawWorld(wep, kind)
       local bpos, bang, sv = M.BladePlace(pos, ang, s)
       b:SetPos(bpos); b:SetAngles(bang); scaleMatrix(b, sv); b:SetupBones(); b:DrawModel()
       M.Later(function() M.DrawGlow(pos, ang, owner, s) end)
+      M.DrawTrail(owner, pos, ang, s)   -- [helper/clubspin]
       return
     end
   end
+  if kind == "net" and pos and M.DrawCaptureNet(owner, pos, ang) then return end   -- [helper/capture]
+  if kind == "net" and pos and M.NetSwayOk() and M.DrawNet(owner, pos, ang) then return end   -- [helper/netsway]
   local prop = pos and M.Prop(wep:GetModel())
   if not prop then wep:DrawModel() return end
   local function draw()
@@ -201,6 +409,7 @@ function M.DrawWorld(wep, kind)
   end
   if M.TRANSLUCENT[kind] then M.Later(draw) else draw() end
   if kind == "club" then M.Later(function() M.DrawGlow(pos, ang, owner) end) end   -- [helper/clubglow]
+  if kind == "club" and pos then M.DrawTrail(owner, pos, ang) end   -- [helper/clubspin] rest blade, as drawn
 end
 
 -- Held gadgets are drawn right AFTER their owner (PostPlayerDraw), not from the weapon's DrawWorldModel. Spike's body
@@ -239,8 +448,23 @@ function M.DrawWaterNet(ply)
   return true
 end
 
+-- [helper/netsway] Every frame a player is drawn without the swaying net in hand (another gadget, the Water Net, the
+-- warps): a switch back keeps the net's stale previous point, as vanilla (one clamped jerk on the equip tick).
+function M.NetSeen(ply)
+  local NS = SpikeGmod and SpikeGmod.NetSway
+  if NS then NS.seenHolding(M.NetState(ply), (M.NetClock())) end
+end
 function M.DrawHeld(ply)
+  local wep0 = ply:GetActiveWeapon()
+  if not (IsValid(wep0) and M.GADGETS[wep0:GetClass()] == "net") or M.HideGadget(ply) then M.NetSeen(ply) end
+  -- [helper/clubspin] no club drawn: its trail starts over next time (vanilla resets the ring on taking the club out,
+  -- EXE 0x8007AC64 -> 0x8001F884)
+  if not (IsValid(wep0) and M.GADGETS[wep0:GetClass()] == "club") or M.HideGadget(ply) then M.TrailForget(ply) end
   if warping(ply) then return end
+  -- [s11] the exit warp-out draws nothing in his hand (EXE 0x800689F0, Spike alone); HideGadget is true there too, so
+  -- without this the swim branch below drew the Water Net (user report 2026-12-14).
+  local VI = SpikeGmod.Victory
+  if VI and VI.Warping and VI.Warping(ply) then return end
   if M.HideGadget(ply) then M.DrawWaterNet(ply) return end
   local wep = ply:GetActiveWeapon()
   if not IsValid(wep) then return end

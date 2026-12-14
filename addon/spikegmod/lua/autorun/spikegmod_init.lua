@@ -27,10 +27,13 @@ local CORE = {
   Smooth = "spikegmod/core/smooth.lua",   -- helper/smooth: render-only blends between 30 Hz tick values
   WaterNetCore = "spikegmod/core/waternet.lua",   -- [helper/sounds2] the Water Net (vanilla)
   ClubGlow = "spikegmod/core/club_glow.lua",   -- [helper/clubglow] the Stun Club's glow band (vanilla)
+  NetSway = "spikegmod/core/net_sway.lua",   -- [helper/netsway] the Time Net's sway (vanilla)
+  ClubSpin = "spikegmod/core/club_spin.lua",   -- [helper/clubspin] the club spin's trail + sounds (vanilla)
   CatchFx = "spikegmod/core/catch_fx.lua",   -- [helper/catchfx] the Time Net capture effect (vanilla)
   SpawnFxCore = "spikegmod/core/spawn_fx.lua",   -- [helper/spawnfx] the level-entry warp (vanilla, after CatchFx)
   VictoryCore = "spikegmod/core/victory.lua",   -- [helper/victory] the stage-clear victory (vanilla, after CatchFx)
-  MonkeyLamp = "spikegmod/core/monkey_lamp.lua",   -- [helper/monkeylamp] the helmet lamp flare (vanilla)
+  MonkeyLamp = "spikegmod/core/monkey_lamp.lua",
+  CaptureCore = "spikegmod/core/capture.lua",   -- [helper/capture] the capture (vanilla game mode 8)   -- [helper/monkeylamp] the helmet lamp flare (vanilla)
 }
 local PLAYER = "spikegmod/player.lua"
 local MOVEMENT = "spikegmod/movement.lua"
@@ -52,6 +55,7 @@ local WATERNET = "spikegmod/waternet.lua"   -- [helper/sounds2] the Water Net (R
 local FX_DRAW = "spikegmod/fx_draw.lua"   -- [helper/spawnfx] client drawers of the vanilla effects (capture, warp)
 local SPAWNFX = "spikegmod/spawn_fx.lua"   -- [helper/spawnfx] the warp on every Spike spawn (NOT VANILLA use)
 local VICTORY = "spikegmod/victory.lua"   -- [helper/victory] SpikeGmod.Victory.Play for the gamemodes' winners
+local CAPTURE = "spikegmod/capture.lua"   -- [helper/capture] the catcher frozen, the struggle, the capture camera
 local MONKEY_AI = "spikegmod/monkey_ai_sv.lua"   -- [helper/monkeyai] noise events + the debug view
 
 if SERVER then
@@ -76,6 +80,7 @@ if SERVER then
   AddCSLuaFile(SPAWNFX)   -- [helper/spawnfx]
   AddCSLuaFile(VICTORY)   -- [helper/victory]
   AddCSLuaFile(MONKEY_AI)   -- [helper/monkeyai]
+  AddCSLuaFile(CAPTURE)   -- [helper/capture]
 end
 
 include(SHARED)
@@ -105,9 +110,12 @@ SpikeGmod.DeathCore = include(CORE.DeathCore)   -- helper/death
 SpikeGmod.Smooth = include(CORE.Smooth)   -- helper/smooth (before every draw file: they read it)
 SpikeGmod.WaterNetCore = include(CORE.WaterNetCore)   -- [helper/sounds2]
 SpikeGmod.ClubGlow = include(CORE.ClubGlow)   -- [helper/clubglow] (before gadget_draw.lua: it reads it)
+SpikeGmod.NetSway = include(CORE.NetSway)   -- [helper/netsway] (before gadget_draw.lua: it reads it)
+SpikeGmod.ClubSpin = include(CORE.ClubSpin)   -- [helper/clubspin] (gadget_draw.lua, sound_events.lua read it)
 SpikeGmod.CatchFx = include(CORE.CatchFx)   -- [helper/catchfx] (effects/spikegmod_catch.lua reads it)
 SpikeGmod.SpawnFxCore = include(CORE.SpawnFxCore)   -- [helper/spawnfx] (effects/spikegmod_spawn.lua reads it)
 SpikeGmod.VictoryCore = include(CORE.VictoryCore)   -- [helper/victory] (effects/spikegmod_victory.lua reads it)
+SpikeGmod.CaptureCore = include(CORE.CaptureCore)   -- [helper/capture]
 SpikeGmod.MonkeyLamp = include(CORE.MonkeyLamp)   -- [helper/monkeylamp] (entities/spike_monkey.lua reads it)
 if CLIENT then SpikeGmod.FxDraw = include(FX_DRAW) end   -- [helper/spawnfx] (both effects draw with it)
 include(PLAYER)
@@ -129,6 +137,7 @@ SpikeGmod.Death = include(DEATH)   -- helper/death: spike_corpse instead of GMod
 SpikeGmod.WaterNet = include(WATERNET)   -- [helper/sounds2]: after Movement, Catch and SoundEvents
 SpikeGmod.SpawnFx = include(SPAWNFX)   -- [helper/spawnfx]: movement.lua / input_sv.lua / shadow.lua ask it
 SpikeGmod.Victory = include(VICTORY)   -- [helper/victory]: movement.lua / input_sv.lua / player.lua ask it
+SpikeGmod.Capture = include(CAPTURE)   -- [helper/capture]: movement.lua / input_sv.lua / player.lua / the effect ask it
 
 -- Without the build, say why instead of spawning an invisible (error model) monkey.
 if SERVER then

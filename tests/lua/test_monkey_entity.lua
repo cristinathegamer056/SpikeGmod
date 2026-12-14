@@ -422,6 +422,31 @@ function T.catch_removes_even_when_a_hook_errors()
   eq(#logs, 1); assert(logs[1]:find("sound hook broke"))
 end
 
+-- [s12] User: the caught monkey vanished at once and never struggled in the net. Live probe: the client got the
+-- capture effect with an INVALID entity (the removal queued with delay 0 landed in the same network update), so no
+-- copy was made. The caught NextBot stays CATCH_REMOVE_DELAY s, hidden and not solid, then goes.
+function T.catch_keeps_the_monkey_long_enough_for_the_clients_copy()
+  local env = load({0})
+  local timers = {}
+  env.timer = {Simple = function(d, f) timers[#timers + 1] = {d, f} end}
+  local m = monkey(env, vec(0, 0, 0))
+  local caught, removed, nodraw, notsolid = false, false, false, false
+  function m:GetCaught() return caught end
+  function m:SetCaught(v) caught = v end
+  function m:Remove() removed = true end
+  function m:SetNoDraw(v) nodraw = v end
+  function m:SetNotSolid(v) notsolid = v end
+  env.ENT = nil                                         -- GMod: ENT exists only while the entity file loads
+  local ok, res = pcall(m.Catch, m, nil)
+  assert(ok, "Catch must not touch the global ENT at run time: " .. tostring(res))
+  assert(res)
+  assert(nodraw and notsolid, "hidden and not solid at once")
+  local rm
+  for _, t in ipairs(timers) do if t[1] >= 0.2 then rm = t end end
+  assert(rm, "removal waits at least 0.2 s (several network updates)")
+  assert(not removed); rm[2](); assert(removed)
+end
+
 -- [helper/catchfx] the capture effect: feet origin, a 16-bit seed, the monkey + flag 1 (the client's capture copy),
 -- sent before the sound hook and still sent when that hook errors; the removal stays queued.
 function T.catch_sends_the_capture_effect_with_the_copy_flag()
